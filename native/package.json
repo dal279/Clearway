@@ -1,0 +1,23 @@
+{
+  "name": "clearway-native",
+  "private": true,
+  "version": "0.6.0",
+  "description": "Clearway as an iPhone/Android app with CarPlay and Android Auto",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "web": "python3 setup.py --web && npx cap copy",
+    "setup": "python3 setup.py",
+    "sync": "python3 setup.py && npx cap sync",
+    "android": "npm run sync && npx cap open android",
+    "ios": "npm run sync && npx cap open ios"
+  },
+  "dependencies": {
+    "@capacitor-community/background-geolocation": "2.0.1",
+    "@capacitor/android": "9.2.1",
+    "@capacitor/core": "9.2.1",
+    "@capacitor/ios": "9.2.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "9.2.1"
+  }
+}

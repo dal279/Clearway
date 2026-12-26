@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clearway — truck route planner</title>
+<meta name="description" content="Truck route planner that checks low clearances, weight limits and truck bans along your route, and plans hours-of-service breaks.">
+<meta name="theme-color" content="#0b6e4f">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Condensed:wght@600;700&display=swap">
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="bar">
+  <div class="brand">
+    <svg viewBox="0 0 40 28" aria-hidden="true"><rect x="1" y="1" width="38" height="26" rx="3" fill="#ffcc00" stroke="#111" stroke-width="2"/><path d="M6 9l4-4 4 4M6 19l4 4 4-4M10 5v18" stroke="#111" stroke-width="2.2" fill="none"/><text x="27" y="18.5" font-family="Barlow Condensed,sans-serif" font-weight="700" font-size="11" text-anchor="middle" fill="#111">13'6</text></svg>
+    <h1>Clearway</h1>
+  </div>
+  <button id="truckChip" class="chip" type="button" title="Edit truck profile"></button>
+</header>
+
+<main>
+  <aside id="panel">
+
+    <section id="savedCard" class="card saved" aria-label="Saved trip" hidden>
+      <p><b>Saved for offline</b> <span id="savedText"></span></p>
+      <div class="row-actions"><button id="savedOpen" class="ghost small" type="button">Open saved trip</button><button id="savedDelete" class="ghost small" type="button">Delete</button></div>
+    </section>
+
+    <section class="card" aria-label="Trip">
+      <form id="tripForm" autocomplete="off">
+        <div id="stopList"></div>
+        <div class="row-actions">
+          <button id="addStop" class="ghost small" type="button">＋ Add stop</button>
+          <button id="swap" class="ghost small" type="button" aria-label="Reverse the trip">⇅ Reverse</button>
+          <button id="myLoc" class="ghost small" type="button">◎ Start from my location</button>
+          <button id="voiceBtn" class="ghost small" type="button" hidden>🎤 Say destination</button>
+        </div>
+        <label class="inline small" for="tollPref">Tolls
+          <select id="tollPref"><option value="allow">Allow tolls (fastest)</option><option value="avoid">Avoid tolls (else cheapest)</option></select>
+        </label>
+        <button id="planBtn" class="primary" type="submit">Plan truck route</button>
+      </form>
+      <p id="status" class="status" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="card" id="truckCard">
+      <details id="truckDetails">
+        <summary>Truck profile</summary>
+        <div class="grid">
+          <label>Height (ft) <input id="p-hFt" type="number" min="6" max="16" step="1" inputmode="numeric"></label>
+          <label>+ inches <input id="p-hIn" type="number" min="0" max="11" step="1" inputmode="numeric"></label>
+          <label>Gross weight (lb) <input id="p-weightLb" type="number" min="1000" step="500" inputmode="numeric"></label>
+          <label>Max axle (lb) <input id="p-axleLb" type="number" min="1000" step="500" inputmode="numeric"></label>
+          <label>Length (ft) <input id="p-lengthFt" type="number" min="10" max="120" step="1" inputmode="numeric"></label>
+          <label>Width (in) <input id="p-widthIn" type="number" min="60" max="120" step="1" inputmode="numeric"></label>
+          <label>Safety buffer (in) <input id="p-bufferIn" type="number" min="0" max="24" step="1" inputmode="numeric"></label>
+          <label>Top speed (mph) <input id="p-maxMph" type="number" min="35" max="85" step="1" inputmode="numeric"></label>
+          <label>Axles (for toll prices) <input id="p-axles" type="number" min="2" max="9" step="1" inputmode="numeric"></label>
+          <label class="check"><input id="p-hazmat" type="checkbox"> Hazmat load</label>
+        </div>
+        <p class="hint">Saved in this browser. Height, gross weight and axle weight are checked against every mapped limit on the route. Top speed sets the drive time when there's no truck-routing key.</p>
+      </details>
+    </section>
+
+    <section id="results" hidden>
+      <div id="choiceCard" class="card" hidden>
+        <h2>Routes</h2>
+        <div id="choiceList" class="choices" role="group" aria-label="Route options"></div>
+      </div>
+
+      <div class="card">
+        <div class="summary">
+          <div><b id="sumDist">—</b><span>miles</span></div>
+          <div><b id="sumTime">—</b><span>driving</span></div>
+          <div><b id="sumRisk">—</b><span>warnings</span></div>
+        </div>
+        <p class="eta">Arrive <b id="sumEta">—</b> <span id="sumEtaNote"></span></p>
+        <p id="rerouteNote" class="engine" hidden></p>
+        <p id="engineNote" class="engine"></p>
+        <p id="dataNote" class="hint"></p>
+        <div class="actions">
+          <button id="avoidBtn" class="primary small" type="button">Route around warnings</button>
+          <button id="simBtn" class="ghost small" type="button">▶ Simulate drive</button>
+          <button id="gpsBtn" class="ghost small" type="button">◎ Drive with GPS</button>
+          <button id="stopBtn" class="ghost small" type="button" hidden>■ Stop</button>
+        </div>
+        <div class="tools">
+          <button id="offlineBtn" class="link" type="button">Save for offline</button>
+          <button id="gpxBtn" class="link" type="button">Download GPX</button>
+          <button id="copyBtn" class="link" type="button">Copy trip summary</button>
+          <button id="linkBtn" class="link" type="button">Copy trip link</button>
+        </div>
+      </div>
+
+      <div id="findCard" class="card">
+        <h2>Find along the route</h2>
+        <div class="chips" role="group" aria-label="Find along the route">
+          <button type="button" class="chip" data-cat="diesel" aria-pressed="false">⛽ Diesel</button>
+          <button type="button" class="chip" data-cat="parking" aria-pressed="false">🅿 Truck parking</button>
+          <button type="button" class="chip" data-cat="rest" aria-pressed="false">Rest areas</button>
+          <button type="button" class="chip" data-cat="food" aria-pressed="false">Food</button>
+        </div>
+        <p id="findStatus" class="hint" role="status" aria-live="polite"></p>
+        <ol id="findList" class="find"></ol>
+      </div>
+
+      <div class="card">
+        <h2>Warnings on this route</h2>
+        <p class="hint legend"><span class="sign">13′0″</span> height <span class="sign t-weight">10 T</span> weight <span class="sign t-ban">NO TRUCKS</span> truck ban</p>
+        <ol id="hazList" class="haz"></ol>
+        <label class="check small"><input id="showOk" type="checkbox"> Also show limits you're within</label>
+      </div>
+
+      <div class="card" id="fedCard" hidden>
+        <h2>Also check: federal bridge records</h2>
+        <p class="hint">Low, narrow, weight-posted and closed bridges from the National Bridge Inventory, plus FRA rail bridges, within 40 m of your route. A record can be a bridge you drive over rather than under, so tap one to read its details.</p>
+        <ol id="fedList" class="haz"></ol>
+      </div>
+
+      <div class="card" id="weighCard" hidden>
+        <h2>Weigh stations on this route</h2>
+        <ol id="weighList" class="haz"></ol>
+        <p class="hint">From your offline map data. Open or closed status isn't known, so watch the signs.</p>
+      </div>
+
+      <div class="card" id="planCard">
+        <h2>Hours-of-service plan</h2>
+        <p id="planSummary" class="plan-sum"></p>
+        <ol id="planList" class="plan"></ol>
+        <details>
+          <summary>Departure and hours already used</summary>
+          <div class="grid">
+            <label class="wide">Leave at <input id="hosStart" type="datetime-local"></label>
+            <label>Driven today (h) <input id="h-drive" type="number" min="0" max="11" step="0.25" inputmode="decimal"></label>
+            <label>On duty today (h) <input id="h-duty" type="number" min="0" max="14" step="0.25" inputmode="decimal"></label>
+            <label class="wide">Used in 8-day cycle (h) <input id="h-cycle" type="number" min="0" max="70" step="0.5" inputmode="decimal"></label>
+          </div>
+          <p class="hint">Property-carrying rules: 11 hours of driving after 10 hours off, no driving after the 14th hour on duty, a 30-minute break after 8 hours of driving, 70 hours in 8 days. Planning only. Your ELD is the record.</p>
+        </details>
+      </div>
+
+      <div class="card">
+        <details>
+          <summary>Turn-by-turn directions</summary>
+          <ol id="steps" class="steps"></ol>
+        </details>
+      </div>
+    </section>
+
+    <section class="card">
+      <details>
+        <summary>Settings and data</summary>
+        <label>HERE API key (recommended)
+          <input id="hereKey" type="password" placeholder="Key from platform.here.com" autocomplete="off">
+        </label>
+        <label>OpenRouteService API key
+          <input id="orsKey" type="password" placeholder="Key from openrouteservice.org" autocomplete="off">
+        </label>
+        <label class="check small"><input id="driveReroute" type="checkbox" checked> While driving, plan a new truck route if I leave the route</label>
+        <p class="small" style="margin:12px 0 4px">Saved places (tap ☆ next to an address to add one)</p>
+        <ul id="savedPlaces" class="places"></ul>
+        <label class="small" for="mapPack">Offline map pack (.pmtiles you host next to the app)</label>
+        <input id="mapPack" type="text" placeholder="data/map/clearway.pmtiles" spellcheck="false">
+        <label class="check small"><input id="closureCheck" type="checkbox" checked> Check live road closures (needs a HERE key) and offer the faster way when one reopens</label>
+        <label class="check small"><input id="osmCheck" type="checkbox"> With HERE, also check live map data outside your offline states</label>
+        <p class="hint">Clearway uses HERE if you've added a key, then OpenRouteService, then plain car routing. Both truck services plan around your height, weight, length and hazmat settings. With a HERE key, address search uses HERE too.</p>
+        <p id="dataStatus" class="hint"></p>
+      </details>
+      <p class="hint">Before you roll: check closures on <a href="https://511nj.org" target="_blank" rel="noopener">511nj.org</a> / <a href="https://511ny.org" target="_blank" rel="noopener">511ny.org</a>. Map data can be wrong — posted signs always win.</p>
+    </section>
+
+  </aside>
+
+  <div id="mapwrap">
+    <div id="map" role="region" aria-label="Route map"></div>
+    <div id="banner" role="status" aria-live="assertive" hidden></div>
+    <div id="speedBox" hidden aria-label="Speed">
+      <div id="limitSign" class="limit"><small>SPEED<br>LIMIT</small><b id="limitVal"></b></div>
+      <div class="now"><b id="speedVal">–</b><small>mph</small></div>
+    </div>
+    <div id="offer" role="alertdialog" aria-labelledby="offerText" hidden>
+      <p id="offerText"></p>
+      <div class="offer-actions"><button id="offerYes" class="primary" type="button">Take faster route</button><button id="offerNo" class="ghost" type="button">Stay on detour</button></div>
+    </div>
+    <button id="areaBtn" class="floating" type="button">Show limits in view</button>
+    <div id="driveBar" hidden>
+      <div class="eta"><b id="dbEta">–</b><span id="dbLeft">–</span></div>
+      <div class="db-actions"><button id="dbFind" type="button" aria-expanded="false">Find</button><button id="dbStop" type="button" aria-label="Stop navigation">■ Stop</button></div>
+    </div>
+  </div>
+</main>
+
+<script src="vendor/leaflet/leaflet.js"></script>
+<script src="vendor/pmtiles.js"></script>
+<script src="vendor/protomaps-leaflet.js"></script>
+<dialog id="offlineDlg" aria-labelledby="offlineTitle">
+  <h2 id="offlineTitle">Save this trip for offline</h2>
+  <div class="offline-warn" role="note">
+    <p><b>Without service, Clearway can only follow this planned route.</b> It can't:</p>
+    <ul>
+      <li>give you alternative routes</li>
+      <li>reroute you if you miss a turn, or around a closure or low bridge it didn't know about</li>
+      <li>check live road closures, or search for addresses</li>
+    </ul>
+    <p>GPS works without service, so turn-by-turn directions, the low-bridge, weight and weigh-station warnings, and your break plan keep working.</p>
+  </div>
+  <p><b>Trip:</b> <span id="offlineTrip"></span></p>
+  <p><b>Map:</b> <span id="offlineMap"></span></p>
+  <label class="check"><input id="offlineAck" type="checkbox"> I understand: no alternative routes or rerouting without service</label>
+  <progress id="offlineProgress" hidden></progress>
+  <p id="offlineDone" role="status" aria-live="polite"></p>
+  <div class="row-actions"><button id="offlineGo" class="primary" type="button" disabled>Download</button><button id="offlineClose" class="ghost" type="button">Close</button></div>
+</dialog>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

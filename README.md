@@ -1,0 +1,280 @@
+# Clearway: a truck route planner
+
+Clearway plans truck routes and warns about **low clearances, weight limits, axle limits and truck bans**. It also plans **hours-of-service breaks** with truck stops to take them at. It runs in the browser and uses free data. There's no backend and no build step.
+
+## Quick start
+
+```bash
+cd clearway
+python3 tools/serve.py      # or: npm start
+# open http://localhost:8000
+```
+
+Serve it from `localhost` instead of opening the file directly. Browsers only allow GPS, "Start from my location" and offline mode on `localhost` or `https`.
+
+Then do two things once. They make a big difference:
+
+1. **Add a truck-routing key** in *Settings and data*. Use **HERE** (recommended, from https://platform.here.com → Access Manager → REST API key) or OpenRouteService (https://openrouteservice.org). Without a key Clearway uses car routing, which can send you onto parkways, and it can only *warn* about restrictions.
+2. **Build offline map data** for the states you drive (see below). Long trips are then checked in under a second, without the public Overpass server, which was failing every request during testing on Dec 21–22, 2026.
+
+## What it does
+
+| Feature | How |
+|---|---|
+| Truck profile: height, weight, axle weight, length, width, hazmat, safety buffer, top speed | Saved in the browser. Changing it re-checks the current route instantly |
+| Address search with suggestions while you type, recent places | Photon (typeahead), Nominatim (with alternate spellings like "Route 27" → "Highway 27"), or HERE search when you have a key |
+| Multi-stop trips (up to 8 stops), reverse, start from your location | All three routing engines take stops |
+| Truck-legal routing | HERE truck → OpenRouteService truck → OSRM car (fallback) |
+| Warnings for heights, weights, axle limits and truck bans on the route | Offline OSM data, then live Overpass only for stretches outside your offline states, plus HERE's "violated restriction" notices |
+| Federal bridge records: low, narrow, weight-posted and closed bridges, rail bridges over roads | National Bridge Inventory + FRA, built by `tools/build_clearances.py` |
+| Route around warnings | HERE `avoid[areas]` / ORS `avoid_polygons` |
+| Hours-of-service plan | 11-hour driving, 14-hour window, 30-minute break after 8 hours, 70 hours in 8 days. Enter hours already used and a departure time, and get the arrival time with required stops |
+| Truck stops for each break or rest | Truck stops, service plazas, rest areas and truck parking in the 60 miles before each required stop (offline data first, then Overpass) |
+| Drive mode with spoken warnings and next-break countdown | GPS, or a 15× simulation for testing |
+| Export | GPX (track and waypoints for stops, warnings and truck stops) and a plain-text trip summary to copy |
+| Works offline once opened | Service worker caches the app and map tiles you've viewed. Routing and search always stay live |
+| Install as an app | Web app manifest and icons ("Install" in Chrome/Edge, "Add to Home Screen" on phones) |
+
+## Offline map data (recommended)
+
+```bash
+pip3 install osmium
+python3 tools/build_osm_data.py NJ NY PA        # the states you drive
+python3 tools/build_osm_data.py --all --clean    # everything (≈11 GB of downloads, deleted as it goes)
+```
+
+This downloads each state's free OpenStreetMap extract from Geofabrik. It keeps only height, weight and axle limits, truck bans, truck stops, rest areas and truck parking, plus the state outline, and writes `data/osm/XX.json` plus `index.json`. Re-run monthly to pick up map edits. The app uses these files for every stretch of a route inside your states. It queries live Overpass only for the rest, and with a HERE key only if you turn that on in Settings.
+
+## US bridge data (vertical heights, opening widths, weight postings)
+
+```bash
+python3 tools/build_clearances.py --download     # once a year; the NBI updates each spring
+```
+
+If the automatic download fails, download these two files yourself and pass their paths with `--nbi` and `--fra`:
+
+1. **NBI:** https://www.fhwa.dot.gov/bridge/nbi/ascii.cfm → 2025 Data → *Delimited* → "all records. Includes non-highway and **routes under bridges**." The "route under" records are required, because they hold the horizontal openings.
+2. **FRA rail bridges:** https://data.transportation.gov/d/sqhc-f96h → Export → CSV.
+
+| Source | What it has | Gap |
+|---|---|---|
+| **FHWA National Bridge Inventory** (~624k highway bridges) | Clearance under each bridge (Item 54B), clearance for the route under it (Item 10), horizontal opening (Item 47), lane edge to piers (55B/56), overhead limits on truss bridges (53), deck width (51), posted/closed status (41), capacity (64, 70) | Almost no **railroad** bridges over roads, where most underpass strikes happen. The 2025 file doesn't have the number on the sign |
+| **FRA Railroad Bridges** (~18,600 over roads) | Every rail bridge over a road | **No heights.** Shown as "height unknown, check the sign" |
+| **OpenStreetMap** | Posted heights, weights and truck bans mapped by volunteers, including many rail underpasses | Coverage depends on local mappers |
+
+Federal records show as **dashed** signs in an "Also check" list. Each one is a single point per bridge, so a record near your route can be a bridge you drive *over* rather than *under*.
+
+**2026 format change:** 2025 is the last NBI year in the old Coding Guide format. The 2026 data uses SNBI. Add a reader for it to `build_clearances.py` once FHWA publishes downloads: B.H.13 min vertical clearance, B.H.14/15 horizontal clearance, B.EP.04 posting value. The `wt` column is already waiting for the posting value.
+
+## Project layout
+
+```
+index.html, styles.css            the page
+js/app.js                         page wiring: map, form, lists, trip plan, drive mode, export
+js/units.js                       units, formatting, truck spec
+js/geo.js                         distances, simplification, spatial index, snapping to the route
+js/restrictions.js                parsing OSM limits, matching them to the route, judging them for a truck
+js/services.js                    address search, HERE / ORS / OSRM routing, Overpass with retries
+js/federal.js                     NBI + FRA records
+js/osmdata.js                     offline OSM data and which parts of a route it covers
+js/hos.js                         hours-of-service plan and truck-stop picking
+js/reroute.js                     rerouting around spots the truck can't pass; off-route detection; real-road check
+js/choices.js                     route choices, toll prices, avoid-tolls / cheapest-toll ranking
+js/closures.js                    live road closures and the "road reopened" offer
+js/offline.js                     save-for-offline: trip snapshot and map tiles along the route
+js/guidance.js                    maneuver names and arrows, speed limits, speeding warning
+js/carbridge.js                   link to CarPlay / Android Auto and background GPS in the native app
+js/along.js                       find diesel, truck parking, rest areas and food along the route
+sw.js, manifest.webmanifest       offline support and install
+vendor/                           Leaflet, pmtiles, protomaps-leaflet (bundled, no CDN)
+native/                           the iPhone/Android app with CarPlay and Android Auto (see native/README.md)
+tools/serve.py                    local server with range requests, --lan and --tunnel for phone testing
+tools/build_osm_data.py           offline OSM data builder (pyosmium)
+tools/build_map_pack.py           offline map pack builder (pmtiles)
+tools/build_clearances.py         federal bridge data builder
+.github/workflows/pages.yml       publish to GitHub Pages
+tests/                            unit tests (node:test + unittest) and an end-to-end browser test
+```
+
+## Tests
+
+```bash
+npm test                                              # 71 JavaScript unit tests (no dependencies)
+python3 -m unittest discover -s tests -p 'test_*.py'  # 16 tests: data builders, map pack, native setup, local server
+python3 tests/e2e/e2e.py                              # real page in headless Chromium, every service mocked
+python3 tests/e2e/phone.py                            # the same on 5 phone profiles, by touch
+```
+
+The end-to-end test needs `pip install playwright && playwright install chromium` and Leaflet unpacked into `tests/e2e/vendor/` (`npm pack leaflet@1.9.4 && tar xzf leaflet-1.9.4.tgz -C tests/e2e/vendor`). It runs 10 scenarios: tolls and route choices, the native car-screen feed (with a fake native app), offline, closures, rerouting, off-route, plus a 3-stop trip with suggestions, warnings, popups, GPX, the copied summary and the drive simulation. It also covers a cross-country trip with offline data, federal records, live checks outside the offline states, the hours-of-service plan and truck stops, and a dead map server.
+
+## Known limits (read these before trusting it on the road)
+
+- **Map data is incomplete and can be wrong.** Posted signs always win. Treat every warning list as one input.
+- **The public Overpass servers are unreliable.** In live tests on Dec 21–22, 2026, the main server took 53 s to 3 min per query or timed out. Three mirrors returned "200 OK" with an error page, or never answered. Clearway retries, rejects fake answers, says plainly when a check didn't finish, and never reports "nothing found" for a check that failed. Offline data is the real fix.
+- **Free services' usage policies** (Nominatim, Photon, OSRM demo, Overpass, OSM tiles) allow development and light personal use. They don't allow a public app. For real users, self-host or move to a paid provider such as HERE.
+- **Hours-of-service planning is a planning aid.** It uses the property-carrying rules and assumes a 30-minute break was taken at hour 8 when you enter more than 8 hours driven. It doesn't model the sleeper-berth split or the 34-hour restart's two-night rules. Your ELD is the record.
+- **Drive time without a truck key** is OSRM's car time capped at your top speed. Grades and traffic make real truck times longer.
+- **HERE routing** was built from HERE's documentation and tested against sample responses. It hasn't been run against HERE's live servers yet.
+
+## Offline map pack
+
+1. Download the `pmtiles` tool (one file) from https://github.com/protomaps/go-pmtiles/releases. On a Mac, pick the
+   Darwin zip for your chip (arm64 for Apple Silicon), unzip it, and move `pmtiles` somewhere on your PATH.
+2. From the project folder, cut out the states you drive from the free Protomaps OpenStreetMap build:
+   ```
+   python3 tools/build_map_pack.py NJ PA NY --dry-run   # shows the size first
+   python3 tools/build_map_pack.py NJ PA NY             # writes data/map/clearway.pmtiles
+   ```
+   Use `--maxzoom 14` for many states (smaller, and that is the most detail the offline map uses anyway).
+3. Run the app with `python3 tools/serve.py` (range requests) or host it anywhere that supports them
+   (GitHub Pages, Netlify, S3 and most web servers do). If the pack lives elsewhere, set its URL in Settings.
+4. Plan a trip, tap **Save for offline**, read the warning, tick the box, Download.
+
+Map data © OpenStreetMap contributors (ODbL), tiles by Protomaps.
+
+## Test on your phone
+
+Phones only allow GPS on **https://** pages, so `http://your-computer:8000` shows the map but can't navigate.
+Three ways, quickest first:
+
+1. **Instant link (any network, even cellular).** Install cloudflared once (`brew install cloudflared`), then
+   `python3 tools/serve.py --tunnel`. It prints an `https://….trycloudflare.com` link (and a QR code if you
+   `pip3 install qrcode`). Open it on the phone. The link works while the command runs; anyone with it can open it.
+2. **Permanent link: GitHub Pages (free).** Push the project to a GitHub repo, then Settings → Pages → Source:
+   *GitHub Actions*. `.github/workflows/pages.yml` publishes it on every push to `https://<you>.github.io/<repo>/`.
+3. **Same Wi-Fi, no GPS:** `python3 tools/serve.py --lan` prints a `http://192.168.…:8000` link: good for checking
+   layout and the simulated drive, not real GPS.
+
+On the phone: tap Share → *Add to Home Screen* (iPhone) or ⋮ → *Install app* (Android) so it opens full-screen,
+works offline and keeps the screen on while navigating. Try **Simulate drive** first; it needs no movement.
+Send yourself a planned trip with **Copy trip link**.
+
+For CarPlay and Android Auto, build the native app: see `native/README.md`.
+
+## Compared with Google Maps
+
+What Clearway now does that a car GPS does: address search with suggestions, multi-stop trips, a few route
+choices, toll prices and toll avoidance, traffic-aware ETAs and live closures (HERE), automatic rerouting when you
+miss a turn, spoken directions, offline trips, sharing. Plus the truck part Google doesn't do: height, weight,
+width and hazmat routing, bridge records, weigh stations, hours-of-service breaks with truck stops.
+
+Done since: speed limits with a speeding warning, turn arrows, screen kept on while navigating, and the native
+app (`native/`) with screen-off GPS, CarPlay and Android Auto.
+
+Not there yet, roughly in order of value:
+1. **Lane guidance** ("use the right 2 lanes") from HERE's turn-by-turn actions, on the phone and car screens.
+2. **ETA that updates while driving** from live traffic, and traffic colors on the route.
+3. **Diesel prices and live truck-parking availability** (both need a paid data feed).
+4. A better voice than the browser's built-in one (the native app could use the phone's navigation voice).
+6. Truck extras: weigh-station open/closed (needs a PrePass/Drivewyze-type feed), seasonal frost-law weight limits,
+   state truck networks (STAA), hazmat tunnel categories, IFTA miles-by-state report.
+
+## Changelog
+
+### 0.8
+- **A route the truck can't use is never shown.** Clearway used to draw a blocked route in red when it found nothing better, and let you drive it after a second press. Now, if every way it finds passes a spot the truck can't fit under, is over the weight limit for, or isn't allowed on, no route is drawn or offered: the map marks the blocking spots and says what to try (a HERE key, other stops).
+- **The free router now goes around blocked spots too.** It can't be told to avoid a place, so Clearway routes it through a point beside each blocked spot (1.5, 4 or 10 km off, on either side), on real roads, as one route with no extra stop. A detour that just goes out and back, or doubles the trip, is rejected.
+- **"Local deliveries only" roads count as off limits** unless one of your stops is on that road (within about a mile).
+- Tests: 76 unit tests; new end-to-end scenarios for a free-router detour and for the no-legal-route screen.
+
+### 0.7
+- **Phone driving view**: on phones the map fills the screen while driving, with the turn card on top, arrival
+  time, miles and time left at the bottom, a big Stop button, and Find. Bigger zoom buttons and tap targets.
+- **Find along the route**: diesel, truck parking, rest areas and food near the road ahead, in the order you'll
+  reach them, with distance off the route; **Add stop** replans (from the truck's position while driving).
+- **Saved places**: tap ☆ next to an address (depot, home, regular customers); saved places come first in
+  suggestions, and Settings lists them.
+- **🎤 Say destination** where the browser supports speech recognition.
+- Typed addresses keep their coordinates, so replanning doesn't look them up again; the last instruction says
+  "Arrive at your destination".
+- **Phone simulations**: `tests/e2e/phone.py` drives the whole app by touch on iPhone 15, iPhone SE, Pixel 7,
+  Galaxy S8 and iPhone landscape profiles, checking for sideways overflow, small tap targets and covered controls.
+
+### 0.6
+- **CarPlay and Android Auto** through a native app (`native/`, Capacitor 9): next turn with arrow and distance,
+  the one after, arrival estimate, the route on the car map, warnings as car alerts, speed limit and speed, Stop.
+  `js/carbridge.js` feeds the car screen once a second. Screen-off GPS with background location.
+- **Speed limits**: HERE's legal maximum for your vehicle along the route (`spans=maxSpeed`), shown with your
+  speed; red and spoken when you're more than 5 mph over for 5 seconds (at most every 2 minutes).
+- **Turn arrows** in the drive banner, from one maneuver vocabulary for HERE, OpenRouteService and the free router.
+- **Screen stays on** while navigating (Wake Lock).
+- **Test on your phone**: `tools/serve.py --tunnel` (instant https link) and `--lan`; GitHub Pages workflow.
+- Leaflet is bundled (no CDN), so the installed app opens with no connection at all.
+- Fixed: some hidden panels (the speed box) could stay visible; the offline cache list is now checked by a test.
+
+
+### 0.5
+- **Automatic rerouting.** If the route passes a spot the truck can't (too low, too heavy, trucks banned),
+  Clearway asks the router again avoiding those spots, checks the new route, and repeats (up to 4 tries, 20 spots)
+  until it's clear. With a HERE or OpenRouteService key it uses avoid areas; with no key it picks among the free
+  router's alternative routes (A→B trips only). The status line says how much longer the detour is, the blocked
+  route is drawn dashed and the avoided spots crossed out. If no clear route exists, it says so in red: don't
+  drive it as-is. Turn it off in Settings. Logic in `js/reroute.js`, tests in `tests/reroute.test.js`.
+- **Rerouting while driving.** In GPS drive mode, if the truck leaves the route (3 GPS fixes in a row more than
+  60 m off, ignoring vague fixes), Clearway announces "Off route", plans a new truck-safe route from the truck's
+  position to the stops not yet reached (with the same automatic rerouting around low bridges and bans), and
+  carries on with directions. It waits 30 s between reroutes, warns out loud if the new route still has a spot the
+  truck can't pass, and keeps trying if the network drops. A lost GPS signal no longer shows as an error.
+  Turn it off in Settings.
+- **Live road closures (HERE key).** Every planned route is checked against HERE Traffic incidents for the first
+  150 miles; a closed road on it is treated like a low bridge and routed around. Clearway also compares with the
+  route HERE would take if every road were open, so it knows which closures you're detouring around even when HERE
+  avoided them silently. While driving it rechecks every 3 minutes: a new closure ahead gets a spoken warning and a
+  detour; when a closure you're detouring around is lifted and going back saves at least 3 minutes, it offers
+  "Road reopened — take faster route / stay on detour" (the offer expires after 2 minutes; declined detours aren't
+  offered again). Logic in `js/closures.js`. Turn it off in Settings.
+- **Save for offline.** "Save for offline" under the route stores the trip (route, directions, warnings,
+  weigh stations, break plan and truck stops) and a strip of map along it on the phone, for driving without
+  service. Before downloading, a warning says plainly that offline Clearway **only follows the planned route**:
+  no alternative routes, no rerouting after a missed turn or around a closure, no live closures or address search.
+  GPS works without service, so directions and warnings keep working. If you go off route with no service, it tells
+  you to head back to the planned route instead of trying to reroute. Opening the app with no service goes
+  straight to the saved trip. One trip is saved at a time.
+- **Offline map pack.** OpenStreetMap's tile server forbids prefetching and offline use, so the offline map comes
+  from a map pack you host next to the app (see "Offline map pack" below). Only the strip along the route is copied
+  to the phone, roughly 30–100 MB for a cross-country trip. Without a pack, only the trip is saved.
+- `python3 tools/serve.py` replaces `python3 -m http.server`: map packs need HTTP range requests.
+- **Tolls.** Trip card: *Allow tolls (fastest)* or *Avoid tolls (else cheapest)*. With a HERE key every route
+  carries its toll price in USD (cheapest way to pay, e.g. E-ZPass vs cash, for the axle count in the truck profile).
+  Avoid tolls asks HERE for a toll-free route; when there isn't one (HERE says so with `violatedAvoidTollRoad`, or
+  finds nothing), Clearway picks the **cheapest toll route** among HERE's options and says what the fastest would
+  cost. OpenRouteService can avoid tolls but not price them; the free router can do neither (its server refuses
+  `exclude=toll`), which the status line says.
+- **Route choices, like a car GPS.** Up to 3 real options (HERE alternatives or the free router's), each checked for
+  height/weight/bans/closures, listed with time, miles, tolls and warnings and drawn gray on the map. Tap a card or
+  a gray line to switch. Tags: Fastest, No tolls, Cheapest tolls, Shortest.
+- **Roads the truck can't use are always avoided.** The on/off setting is gone. A route with a spot the truck can't
+  pass is never preferred over one without; HERE's own critical restriction notices count as such spots (HERE may
+  return a route that breaks a truck restriction when it can't avoid it, so Clearway reroutes around it). A banned
+  road is avoided along its whole length, not just where it meets the route, with up to 6 retries. With the free
+  router on a trip with stops, each leg's alternatives are tried separately. If no clear route exists, the route is
+  shown in red and driving it needs a second, deliberate press.
+- **Detours stay on real roads.** Every route and detour comes from the road router (HERE, OpenRouteService or
+  OSRM), which only travels along mapped roads; Clearway never draws its own line around a problem. On top of that,
+  a route is rejected if it uses a ferry or car train (HERE and OpenRouteService are told to avoid them) or has a
+  straight jump of more than 15 km with no road under it. In live checks real road geometry never jumped more
+  than ~5.5 km, even on straight Nevada interstate. A rejected alternative is skipped; a rejected detour is not taken.
+
+
+**0.4 (Dec 22, 2026)**
+- Split the app into tested modules and added 25 unit tests, data builder tests and an end-to-end browser test.
+- Added offline OSM data (`tools/build_osm_data.py`). Routes are checked locally first, and live Overpass covers only the stretches outside your states.
+- Address suggestions while typing (Photon or HERE), recent places, multi-stop trips, reverse, start from my location.
+- Hours-of-service plan with arrival time and truck stops for each required break or rest, plus a next-break countdown in drive mode.
+- GPX export, copyable trip summary, offline app shell and install support.
+- Fixes: round-trip routes and closed state outlines no longer collapse when simplified. A failed live map check is reported as "didn't finish" instead of "no restrictions found". Truck-stop search failures are reported separately from "none found". Directions show route numbers (I-40, NJ-27).
+
+**0.3:** HERE truck routing, weight limits and truck bans, NBI posted and closed bridges.
+**0.2:** federal bridge clearances and widths.
+**0.1:** first version.
+
+## Roadmap
+
+1. Run HERE live with a key and compare its notices with the offline OSM warnings on a few known low bridges.
+2. Weigh stations (OSM `amenity=weighbridge` plus crowd status) and live 511 / WZDx work zones on the route.
+3. State low-clearance lists (TxDMV, Caltrans, MDOT SHA…) as another offline source, to fill the rail-bridge gap.
+4. Conflate NBI points onto the OSM road underneath, so federal records become confirmed on-route warnings.
+5. Truck parking availability, fuel prices and IFTA mileage by state.
+6. Wrap it with Capacitor for CarPlay / Android Auto.
+
+Map data © OpenStreetMap contributors (ODbL). Bridge data: FHWA National Bridge Inventory, FRA. Not affiliated with any of them.

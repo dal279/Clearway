@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- CarPlay navigation app. Works in Xcode's CarPlay Simulator for development;
+	     a real iPhone in a real car needs Apple to grant this entitlement to your developer account. -->
+	<key>com.apple.developer.carplay-maps</key>
+	<true/>
+</dict>
+</plist>

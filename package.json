@@ -1,0 +1,11 @@
+{
+  "name": "clearway",
+  "version": "0.4.0",
+  "private": true,
+  "description": "Truck route planner that checks low clearances, weight limits and truck bans",
+  "type": "module",
+  "scripts": {
+    "start": "python3 tools/serve.py",
+    "test": "node --test"
+  }
+}

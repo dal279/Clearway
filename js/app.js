@@ -1,0 +1,1261 @@
+/* Clearway — the page: map, trip form, warnings, trip plan, drive mode.
+   All checking logic lives in the other modules and is covered by tests/; this file wires it to the page. */
+import { IN, MI, FT, esc, ftIn, tons, lbs, miles, hhmm, plural, sleep, truckSpec } from './units.js';
+import { prepRoute, pointAt, snap, simplify } from './geo.js';
+import { analyze, classify, VERDICT, hazSign, hazMargin, limitsOf, exceeds } from './restrictions.js';
+import { geocode, suggest, reverseGeocode, encodeTrip, decodeTrip, routeHERE, routeHEREAll, routeORS, routeOSRMAll, routeOSRMLegs, stitch, hereHazards, closuresAlong, hereIncidents, fetchRestrictions, overpass } from './services.js';
+import { fedData, fedAlongRoute, fedConcern, fedLabel, fedSignCls, fedPopup, FED_KIND, CONCERN, SEVERE, fedCategory } from './federal.js';
+import { osmData, osmAlongRoute, offlineStops, offlineAlong, weighAlongRoute, toElement } from './osmdata.js';
+import { CATEGORIES, searchAlong } from './along.js';
+import { timeline, driveSeconds, secsAt, planHOS, findStops, STOP_LABEL } from './hos.js';
+import { passableRoute, offRouteMonitor, stopsAhead, roadProblems, blockers, detourPoints, avoidsAll, doublesBack } from './reroute.js';
+import { dedupe, rankChoices, tagChoices, tollLabel, tollText } from './choices.js';
+import { arrowSvg, speedAt, mphSign, speedMonitor } from './guidance.js';
+import { isNative, carPayload, sendToCar, carAlert, carEnd, onCarStop, watchPosition } from './carbridge.js';
+import { closuresOnRoute, closureHazard, stillClosed, worthOffering } from './closures.js';
+import { OFFLINE_MAX_ZOOM, corridorTiles, estimateBytes, mb, downloadMap, packAvailable, SavedRangeSource, keepStorage, tripSnapshot, saveTrip, loadTrip, deleteTrip, tripName, sameTrip } from './offline.js';
+
+const $ = s => document.querySelector(s);
+const ALERT_AT = [[MI, 'one mile'], [0.25 * MI, 'a quarter mile']];
+
+/* ---------- storage ---------- */
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+};
+const DEFAULTS = { hFt: 13, hIn: 6, weightLb: 80000, lengthFt: 72, widthIn: 102, axleLb: 34000, bufferIn: 3, maxMph: 65, axles: 5, hazmat: false };
+const profile = { ...DEFAULTS, ...store.get('cw.profile', {}) };
+const hours = { drive: 0, duty: 0, cycle: 0, ...store.get('cw.hours', {}) };
+let orsKey = store.get('cw.orsKey', ''), hereKey = store.get('cw.hereKey', '');
+const spec = () => truckSpec(profile);
+
+const state = { stops: [], route: null, hazards: [], fed: [], weigh: [], avoid: [], drive: null, hos: null, tl: null, hosStops: [], notes: [], reroute: null, detours: [] };
+const CLOSURE_POLL_MS = 3 * 60 * 1000;                             // HERE updates incidents about every 2 minutes
+const CLOSURE_AHEAD = 150 * MI;                                    // how far ahead to look for closures
+
+function setStatus(msg, cls = '') { const el = $('#status'); el.textContent = msg; el.className = 'status ' + cls; }
+const fmtTime = d => d.toLocaleString('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+
+/* ---------- map ---------- */
+const map = L.map('map').setView([40.73, -74.1], 10);
+const osmLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap contributors' }).addTo(map);
+const layers = { find: L.layerGroup().addTo(map), alts: L.layerGroup().addTo(map), route: L.layerGroup().addTo(map), haz: L.layerGroup().addTo(map), plan: L.layerGroup().addTo(map), area: L.layerGroup().addTo(map), me: L.layerGroup().addTo(map) };
+const signIcon = (txt, cls) => L.divIcon({ className: 'clr', html: `<span class="sign ${cls}">${esc(txt)}</span>`, iconSize: null, iconAnchor: [24, 12] });
+const dotIcon = (color, label = '') => L.divIcon({ className: 'clr', html: `<span class="dot" style="background:${color}">${esc(label)}</span>`, iconAnchor: [11, 11] });
+const poiIcon = L.divIcon({ className: 'clr', html: '<span class="poi" aria-hidden="true">P</span>', iconAnchor: [12, 12] });
+const weighIcon = L.divIcon({ className: 'clr', html: '<span class="poi weigh" aria-hidden="true">W</span>', iconAnchor: [12, 12] });
+
+/* ---------- trip form: stops, suggestions, recent places ---------- */
+let stopSeq = 0;
+const recent = () => store.get('cw.recent', []);
+function remember(places) {
+  const list = recent().filter(r => !places.some(p => p.label === r.label));
+  store.set('cw.recent', [...places.filter(p => p.label && !/^-?\d/.test(p.label)), ...list].slice(0, 10));
+}
+const savedPlaces = () => store.get('cw.places', []);
+const samePlace = (a, b) => Math.abs(a.lat - b.lat) < 2e-4 && Math.abs(a.lng - b.lng) < 2e-4;
+const savedMatches = q => savedPlaces().filter(p => p.label.toLowerCase().includes(q.trim().toLowerCase())).slice(0, 5).map(p => ({ ...p, saved: true }));
+const recentMatches = q => {
+  const saved = savedMatches(q);
+  const rec = recent().filter(r => r.label.toLowerCase().includes(q.trim().toLowerCase()) && !saved.some(s => s.label === r.label)).slice(0, 5 - Math.min(saved.length, 3)).map(r => ({ ...r, recent: true }));
+  return [...saved, ...rec];
+};
+/** ☆ next to each address: saved places (depot, home, regular customers) come first in suggestions */
+function updateStars() {
+  for (const inp of document.querySelectorAll('#stopList input')) {
+    const btn = inp.parentElement.querySelector('.star'); if (!btn) continue;
+    const on = !!inp.dataset.lat && savedPlaces().some(p => samePlace(p, { lat: +inp.dataset.lat, lng: +inp.dataset.lng }));
+    btn.textContent = on ? '★' : '☆';
+    btn.setAttribute('aria-pressed', String(on));
+    btn.setAttribute('aria-label', on ? 'Remove from saved places' : 'Save this place');
+  }
+}
+async function toggleSaved(inp) {
+  const q = inp.value.trim(); if (!q) { setStatus('Type an address first, then tap ☆ to save it.', 'warn'); return; }
+  if (!inp.dataset.lat) {
+    try { setStatus(`Looking up “${q}”…`); const g = await geocode(q, { hereKey }); inp.dataset.lat = g.lat; inp.dataset.lng = g.lng; setStatus(''); }
+    catch (err) { setStatus(err.message, 'err'); return; }
+  }
+  const here = { lat: +inp.dataset.lat, lng: +inp.dataset.lng, label: q };
+  const list = savedPlaces(), had = list.some(p => samePlace(p, here));
+  store.set('cw.places', had ? list.filter(p => !samePlace(p, here)) : [here, ...list].slice(0, 30));
+  setStatus(had ? `Removed “${q}” from saved places.` : `Saved “${q}”. It comes up first when you type or tap an address box.`);
+  updateStars(); renderSavedPlaces();
+}
+function renderSavedPlaces() {
+  const list = savedPlaces();
+  $('#savedPlaces').replaceChildren(...(list.length ? list.map(p => {
+    const li = document.createElement('li');
+    li.innerHTML = `<span>★ ${esc(p.label)}</span>`;
+    const del = document.createElement('button'); del.type = 'button'; del.textContent = '✕'; del.setAttribute('aria-label', `Remove ${p.label}`);
+    del.addEventListener('click', () => { store.set('cw.places', savedPlaces().filter(x => !samePlace(x, p))); renderSavedPlaces(); updateStars(); });
+    li.append(del); return li;
+  }) : [Object.assign(document.createElement('li'), { textContent: 'None yet.' })]));
+}
+
+function attachSuggest(input) {
+  const list = document.createElement('ul');
+  list.className = 'suggest'; list.id = input.id + '-list'; list.setAttribute('role', 'listbox'); list.hidden = true;
+  input.after(list);
+  input.setAttribute('role', 'combobox'); input.setAttribute('aria-autocomplete', 'list');
+  input.setAttribute('aria-controls', list.id); input.setAttribute('aria-expanded', 'false');
+  let items = [], active = -1, ctl = null, timer = 0;
+  const show = arr => {
+    items = arr; active = -1; input.removeAttribute('aria-activedescendant');
+    list.innerHTML = arr.map((it, i) => `<li role="option" id="${list.id}-${i}" data-i="${i}">${it.saved ? '<span class="rc sv">★ Saved</span>' : it.recent ? '<span class="rc">Recent</span>' : ''}${esc(it.label)}</li>`).join('');
+    list.hidden = !arr.length; input.setAttribute('aria-expanded', String(!!arr.length));
+  };
+  const choose = i => {
+    const it = items[i]; if (!it) return;
+    input.value = it.label; input.dataset.lat = it.lat; input.dataset.lng = it.lng; show([]); updateStars();
+  };
+  input.addEventListener('input', () => {
+    delete input.dataset.lat; delete input.dataset.lng; clearTimeout(timer); updateStars();
+    const q = input.value;
+    if (q.trim().length < 3) { show(recentMatches(q)); return; }
+    timer = setTimeout(async () => {
+      ctl?.abort(); ctl = new AbortController();
+      try {
+        const c = map.getCenter();
+        const found = await suggest(q, { hereKey, near: [c.lat, c.lng], signal: ctl.signal });
+        if (document.activeElement === input) show([...recentMatches(q).slice(0, 2), ...found].slice(0, 7));
+      } catch {}
+    }, 300);
+  });
+  input.addEventListener('focus', () => { if (input.value.trim().length < 3) show(recentMatches('')); });
+  input.addEventListener('keydown', e => {
+    if (list.hidden || !items.length) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      active = (active + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+      [...list.children].forEach((li, i) => li.classList.toggle('on', i === active));
+      input.setAttribute('aria-activedescendant', `${list.id}-${active}`);
+    } else if (e.key === 'Enter' && active >= 0) { e.preventDefault(); choose(active); }
+    else if (e.key === 'Escape') show([]);
+  });
+  list.addEventListener('mousedown', e => { const li = e.target.closest('li'); if (li) { e.preventDefault(); choose(+li.dataset.i); } });
+  input.addEventListener('blur', () => setTimeout(() => show([]), 150));
+}
+
+function stopRow(value = '') {
+  const id = 'stop-' + stopSeq++;
+  const row = document.createElement('div');
+  row.className = 'stop-row';
+  row.innerHTML = `<label for="${id}"></label><div class="stop-input"><input id="${id}" placeholder="Address, business, city, or lat,lng" autocomplete="off" required><button type="button" class="star" aria-pressed="false" aria-label="Save this place">☆</button></div><button type="button" class="ghost icon rm" aria-label="Remove this stop">✕</button>`;
+  row.querySelector('input').value = value;
+  attachSuggest(row.querySelector('input'));
+  row.querySelector('.star').addEventListener('click', () => toggleSaved(row.querySelector('input')));
+  row.querySelector('.rm').addEventListener('click', () => { row.remove(); relabel(); });
+  return row;
+}
+function relabel() {
+  const rows = [...document.querySelectorAll('#stopList .stop-row')];
+  rows.forEach((r, i) => {
+    r.querySelector('label').textContent = i === 0 ? 'From' : i === rows.length - 1 ? 'To' : `Stop ${i}`;
+    r.querySelector('.rm').hidden = i === 0 || i === rows.length - 1;
+  });
+}
+function addStop() {
+  const rows = document.querySelectorAll('#stopList .stop-row');
+  if (rows.length >= 10) { setStatus('Up to 8 stops between start and destination.', 'warn'); return; }
+  const row = stopRow(); rows[rows.length - 1].before(row); relabel(); row.querySelector('input').focus();
+}
+function reverseStops() {
+  const list = $('#stopList'); [...list.children].reverse().forEach(r => list.appendChild(r)); relabel();
+}
+function useMyLocation() {
+  if (!navigator.geolocation) { setStatus('This browser has no location access.', 'err'); return; }
+  setStatus('Finding your location…');
+  navigator.geolocation.getCurrentPosition(async pos => {
+    const inp = $('#stopList .stop-row input'), { latitude: lat, longitude: lng } = pos.coords;
+    inp.value = `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+    inp.dataset.lat = lat; inp.dataset.lng = lng;
+    setStatus('Start set to your location.');
+    const label = await reverseGeocode(lat, lng, { hereKey });
+    if (label && inp.dataset.lat == lat) inp.value = 'Near ' + label;
+  }, err => setStatus('Location: ' + err.message + ' (open the app on localhost or https)', 'err'), { enableHighAccuracy: true, timeout: 15000 });
+}
+
+/* ---------- planning ---------- */
+async function resolveStops() {
+  const out = [];
+  for (const inp of document.querySelectorAll('#stopList input')) {
+    const q = inp.value.trim();
+    if (!q) throw new Error('Fill in every stop, or remove the empty one.');
+    if (inp.dataset.lat) { out.push({ lat: +inp.dataset.lat, lng: +inp.dataset.lng, label: q }); continue; }
+    setStatus(`Looking up “${q}”…`);
+    const g = await geocode(q, { hereKey });
+    inp.dataset.lat = g.lat; inp.dataset.lng = g.lng;               // replanning doesn't look it up again
+    out.push({ ...g, label: g.label || q });
+    if (!hereKey) await sleep(1100);                                // Nominatim allows ~1 request/second
+  }
+  return out;
+}
+
+async function plan(e) {
+  e?.preventDefault();
+  if (!navigator.onLine) {
+    setStatus(saved ? `You're offline, and planning a route needs service. Open your saved trip (${tripName(saved)}) instead, or plan when you have signal.` : "You're offline, and planning a route needs service. Plan when you have signal.", 'err');
+    return;
+  }
+  stopDrive();
+  const btn = $('#planBtn'); btn.disabled = true;
+  try {
+    state.stops = await resolveStops();
+    remember(state.stops.map(s => ({ label: s.label, lat: s.lat, lng: s.lng })));
+    state.avoid = [];
+    state.detours = [];
+    await computeRoute();
+  } catch (err) { console.error(err); setStatus(err.message || String(err), 'err'); }
+  finally { btn.disabled = false; }
+}
+
+/** Restrictions along the route: offline state files first, live Overpass only for stretches they don't cover */
+async function restrictionsFor(r) {
+  const notes = [], live = r.engine !== 'here' || $('#osmCheck').checked;
+  const off = await osmAlongRoute(r);
+  let elements = off ? off.elements : [];
+  if (off) notes.push(`Offline map data checked (${off.states.join(', ')}).`);
+  const runs = off ? off.uncovered : [r.coords];
+  if (live && runs.length) {
+    const total = runs.reduce((n, run) => n + Math.max(1, Math.ceil(simplify(run, 8).length / 180)), 0);
+    let done = 0;
+    try {
+      for (const run of runs) {
+        const got = await fetchRestrictions({ coords: run }, () => setStatus(`Checking live map data${off ? ' outside your offline states' : ''}… ${++done}/${total}`));
+        elements = elements.concat(got);
+      }
+      notes.push(off ? `Live map check covered ${plural(runs.length, 'stretch')} outside your offline data.` : 'Checked against live OpenStreetMap data.');
+    } catch (err) {
+      notes.push(`Live map check didn't finish (${err.message}) — ${off ? 'parts outside your offline states are unchecked' : 'build offline data (see README) so long trips don\'t depend on the public server'}.`);
+      state.liveFailed = true;
+    }
+  } else if (!live && runs.length && off) notes.push(`${plural(runs.length, 'stretch')} outside your offline data rely on HERE alone.`);
+  return { elements, notes };
+}
+
+/** Height, weight and truck-ban warnings for one candidate route */
+async function evaluate(r, sp) {
+  state.liveFailed = false;
+  const { elements, notes } = await restrictionsFor(r);
+  const extra = r.engine === 'here' ? hereHazards(r) : [];
+  if (closuresOn()) {
+    try {
+      const found = closuresOnRoute(r, await closuresAlong(hereKey, stretch(r, 0, CLOSURE_AHEAD)), { aheadM: CLOSURE_AHEAD });
+      extra.push(...found.map(closureHazard));
+      notes.push(`Live road closures checked for the first ${Math.round(Math.min(CLOSURE_AHEAD, r.distance) / MI)} miles.`);
+    } catch (err) { notes.push(`Live closure check didn't finish (${err.message}).`); }
+  } else if (!hereKey) notes.push('No live road-closure check without a HERE key.');
+  return { hazards: classify(analyze(r, elements, extra), sp, { stopAlongs: stopAlongs(r) }), notes, liveFailed: state.liveFailed };
+}
+/** Where the trip's stops sit along a route (a local-deliveries road is fine only next to one of them) */
+function stopAlongs(r) {
+  return state.stops.map(s => snap(r, [s.lat, s.lng]).along);
+}
+
+const closuresOn = () => !!hereKey && $('#closureCheck').checked;
+/** Route points between two distances along it */
+function stretch(R, from, to) {
+  const i0 = Math.max(0, R.cum.findIndex(c => c >= from) - 1), i1 = R.cum.findIndex(c => c > to);
+  return R.coords.slice(i0, i1 < 0 ? undefined : i1 + 1);
+}
+const nearSpot = (a, lat, lng, m = 250) => Math.abs(a[0] - lat) < m / 111000 && Math.abs(a[1] - lng) < m / 85000;
+function addDetour(c) {
+  if (!state.detours.some(d => d.id === c.id || (Math.abs(d.lat - c.lat) < 0.002 && Math.abs(d.lng - c.lng) < 0.002)))
+    state.detours.push({ id: c.id, lat: c.lat, lng: c.lng, text: c.text || c.raw || 'Road closed', until: c.until || null });
+}
+
+/** Closures HERE quietly routed around: compare with the route it would take if every road were open (departureTime=any) */
+async function findHiddenDetours() {
+  if (!closuresOn() || state.route?.engine !== 'here') return;
+  const R = state.route;
+  try {
+    const ideal = prepRoute(await routeHERE(state.stops, spec(), hereKey, state.avoid.filter(a => !state.detours.some(d => nearSpot(a, d.lat, d.lng))), { departureTime: 'any' }));
+    if (state.route !== R) return;
+    const on = closuresOnRoute(ideal, await closuresAlong(hereKey, stretch(ideal, 0, CLOSURE_AHEAD)), { aheadM: CLOSURE_AHEAD });
+    if (state.route !== R) return;
+    const before = state.detours.length;
+    for (const c of on) if (!closuresOnRoute(R, [c], { aheadM: Infinity }).length) addDetour(c);
+    if (state.detours.length !== before) render();
+  } catch (err) { console.warn('Detour check:', err.message); }
+}
+
+/* ---------- planning: real-road options from the router, each checked, picked the way the driver asked ---------- */
+async function gatherRoutes(sp, base, avoidTolls) {
+  const pool = [];
+  if (hereKey) {
+    if (avoidTolls) {   // HERE avoids tolls where it can; if it can't, it says so (violatedAvoidTollRoad) or finds nothing
+      try { pool.push(...await routeHEREAll(state.stops, sp, hereKey, base, { avoidTolls: true, alternatives: 2 })); }
+      catch (err) { console.warn('No toll-avoiding route:', err.message); }
+    }
+    pool.push(...await routeHEREAll(state.stops, sp, hereKey, base, { alternatives: 2 }));
+  } else if (orsKey) {
+    if (avoidTolls) { try { pool.push(await routeORS(state.stops, sp, orsKey, base, { avoidTolls: true })); } catch (err) { console.warn(err.message); } }
+    pool.push(await routeORS(state.stops, sp, orsKey, base));
+  } else pool.push(...await routeOSRMAll(state.stops, true));
+  return pool;
+}
+
+async function computeRoute() {
+  const t0 = performance.now(), sp = spec(), base = state.avoid.slice();
+  const auto = true, truckRouter = !!(hereKey || orsKey), avoidTolls = $('#tollPref').value === 'avoid';
+  setStatus(truckRouter ? 'Planning truck route…' : 'Planning route…');
+  const check = async r => {
+    state.route = prepRoute(r); drawRoute();
+    const ev = await evaluate(r, sp);
+    return { route: r, ...ev, block: blockers(ev.hazards), avoided: [] };
+  };
+  // 1. real-road options only: no ferries, no straight lines off the road network
+  const raw = await gatherRoutes(sp, base, avoidTolls), pool = raw.filter(r => !roadProblems(r).length);
+  if (!pool.length) throw new Error(`The router's route can't be used: ${roadProblems(raw[0]).join(', ')}. Try again.`);
+  const evals = [];
+  for (const r of dedupe(pool.map(r => prepRoute(r))).slice(0, 4)) evals.push(await check(r));
+  // 2. free router, trip with stops: if every option is blocked, dodge problems leg by leg
+  if (!truckRouter && auto && state.stops.length > 2 && evals.every(e => e.block.length)) {
+    try {
+      const pick = [];
+      for (const alts of await routeOSRMLegs(state.stops)) {
+        let ok = null;
+        for (const r of alts.filter(r => !roadProblems(r).length)) { const e = await check(r); if (!e.block.length) { ok = r; break; } }
+        pick.push(ok || alts[0]);
+      }
+      evals.push(await check(stitch(pick)));
+    } catch (err) { console.warn('Leg-by-leg routing:', err.message); }
+  }
+  // 3. still blocked: ask the truck router again, steering clear of the whole restricted roads, until it's clear
+  let ranked = rankChoices(evals, { avoidTolls }), res = null;
+  if (ranked[0].block.length && auto && truckRouter) {
+    const from = ranked[0], o = { avoidTolls: !!from.route.avoidTolls };
+    const ask = avoid => hereKey ? routeHERE(state.stops, sp, hereKey, base.concat(avoid), o) : routeORS(state.stops, sp, orsKey, base.concat(avoid), o);
+    res = await passableRoute({
+      candidates: [from.route], known: new Map([[from.route, from]]),
+      evaluate: r => { state.route = prepRoute(r); drawRoute(); return evaluate(r, sp); },
+      reroute: ask, onRoads: roadProblems,
+      onRound: (n, k) => setStatus(`Your truck can't pass ${plural(k, 'spot')} on this route. Finding another way (try ${n})…`, 'warn')
+    });
+    if (!evals.includes(res.best)) { prepRoute(res.best.route); evals.push(res.best); }
+    ranked = rankChoices(evals, { avoidTolls });
+  } else if (ranked[0].block.length && auto) {
+    // free router: it can't avoid a spot, so route through a point beside each blocked spot (on real roads)
+    const from = ranked[0];
+    res = await passableRoute({
+      candidates: [from.route], known: new Map([[from.route, from]]),
+      evaluate: r => { state.route = prepRoute(r); drawRoute(); return evaluate(r, sp); },
+      reroute: freeDetour(from.route), onRoads: roadProblems,
+      onRound: (n, k) => setStatus(`Your truck can't pass ${plural(k, 'spot')} on this route. Looking for a way around (try ${n})…`, 'warn')
+    });
+    if (!evals.includes(res.best)) { prepRoute(res.best.route); evals.push(res.best); }
+    ranked = rankChoices(evals, { avoidTolls });
+  }
+  const fastest = evals.reduce((a, b) => (b.route.duration || 0) < (a.route.duration || 0) ? b : a);
+  const clear = ranked.filter(e => !e.block.length);
+  // a route through a spot the truck can't use or isn't allowed on is never offered, not even as the only option
+  if (!clear.length) {
+    if (state.drive) throw new Error('no route your truck is allowed on was found from here');
+    showNoRoute(ranked, { truckRouter, error: res?.error });
+    return;
+  }
+  state.choices = clear.slice(0, 3);
+  state.planCtx = { avoidTolls, truckRouter, auto, fastest, base, error: res?.error || null, t0 };
+  await adopt(state.choices[0]);
+}
+
+/** Free-router detours: each call routes through a point beside the first blocked spot still on the route,
+ *  keeping the through-points that worked for earlier spots */
+function freeDetour(first) {
+  const vias = [];
+  let last = first;
+  return async avoid => {
+    const R0 = prepRoute(last), spot = avoid.find(p => snap(R0, p).d <= 40);
+    if (!spot) throw new Error('nothing left to go around');
+    for (const c of detourPoints(R0, { lat: spot[0], lng: spot[1] })) {
+      const via = { lat: c.via[0], lng: c.via[1], via: true, label: 'detour' };
+      const pts = [...state.stops.map((s, i) => ({ ...s, i, at: snap(R0, [s.lat, s.lng]).along })),
+                   ...[...vias, via].map(v => ({ ...v, at: snap(R0, [v.lat, v.lng]).along }))];
+      const first_ = pts.find(p => p.i === 0), last_ = pts.find(p => p.i === state.stops.length - 1);
+      const middle = pts.filter(p => p !== first_ && p !== last_).sort((a, b) => a.at - b.at);
+      let r;
+      try { [r] = await routeOSRMAll([first_, ...middle, last_], false); } catch { continue; }
+      prepRoute(r);
+      if (roadProblems(r).length || !avoidsAll(r, avoid) || doublesBack(r, c.via) || r.distance > 2 * R0.distance + 5000) continue;
+      vias.push(via); last = r;
+      return r;
+    }
+    throw new Error("the free router found no way around it");
+  };
+}
+
+/** No legal route: show none. Say what blocks every option, mark those spots, and what to try. */
+function showNoRoute(ranked, { truckRouter, error }) {
+  stopDrive();
+  Object.assign(state, { route: null, choices: [], chosen: null, hazards: [], fed: [], weigh: [], reroute: null });
+  for (const k of ['route', 'alts', 'haz', 'plan', 'find']) layers[k].clearLayers();
+  $('#results').hidden = true;
+  const spots = ranked[0].block;
+  const pts = state.stops.map(s => [s.lat, s.lng]);
+  state.stops.forEach((s, i) => L.marker([s.lat, s.lng], { icon: dotIcon(i === 0 ? '#12916a' : i === state.stops.length - 1 ? '#e5484d' : '#2f81f7', i && i < state.stops.length - 1 ? String(i) : '') }).addTo(layers.route));
+  for (const h of spots) {
+    const s = hazSign(h);
+    L.marker([h.lat, h.lng], { icon: signIcon(s.txt, s.cls), title: VERDICT[h.type][h.level] })
+      .bindPopup(`<b>${esc(VERDICT[h.type][h.level])}</b><br>${esc(h.kind)} · ${esc(h.name || 'Unnamed road')}`).addTo(layers.haz);
+    pts.push([h.lat, h.lng]);
+  }
+  if (pts.length) map.fitBounds(L.latLngBounds(pts), { padding: [40, 40] });
+  const what = spots.slice(0, 3).map(h => `${hazSign(h).txt.toLowerCase().replace(/^no trucks$/, 'a no-trucks road').replace(/^local only$/, 'a local-deliveries-only road')} (${h.name || h.kind})`).join(', ');
+  setStatus(`No route your truck is allowed on was found, so no route is shown. Every way found passes ${plural(spots.length, 'spot')} your truck can't use: ${what}${spots.length > 3 ? ', …' : ''}. `
+    + (truckRouter ? 'Check the truck profile, or try a stop on the other side of these spots.' : 'Add a HERE key in Settings: it plans legal truck routes and can usually go around these.')
+    + (error ? ` (${error.message})` : ''), 'err');
+}
+
+/** Make one checked option the trip: warnings, federal records, weigh stations, break plan, status */
+async function adopt(choice) {
+  const { avoidTolls, truckRouter, auto, fastest, base, error, t0 } = state.planCtx, sp = spec();
+  state.route = choice.route;
+  drawRoute();
+  const near = (a, b) => Math.abs(a.lat - b.lat) < 0.0005 && Math.abs(a.lng - b.lng) < 0.0005;
+  state.reroute = {
+    first: fastest, best: choice, firstRoute: fastest.route, bestRoute: choice.route, error,
+    rerouted: choice !== fastest && fastest.block.length > 0,
+    cleared: fastest.block.length > 0 && !choice.block.length,
+    avoidedSpots: choice === fastest ? [] : fastest.block.filter(h => !choice.block.some(b => near(b, h)))
+  };
+  for (const h of state.reroute.avoidedSpots) if (h.type === 'closed') addDetour({ id: h.closureId, lat: h.lat, lng: h.lng, text: h.raw, until: h.until });
+  Object.assign(state, { chosen: choice, avoid: base.concat(choice.avoided || []), notes: choice.notes, hazards: choice.hazards, liveFailed: choice.liveFailed, unsafeOk: false });
+  setStatus('Checking federal bridge records…');
+  state.fed = await fedAlongRoute(state.route, state.hazards, sp);
+  state.weigh = (await weighAlongRoute(state.route)) || [];
+  planTrip();
+  state.planSecs = ((performance.now() - t0) / 1000).toFixed(1);
+  render();
+  renderChoices();
+  layers.find.clearLayers(); $('#findList').replaceChildren(); $('#findStatus').textContent = '';
+  document.querySelectorAll('#findCard .chip').forEach(c => c.setAttribute('aria-pressed', 'false'));
+  const n = flagged().length, m = state.fed.length, left = choice.block.length;
+  const found = n || m ? `${plural(n, 'warning')} on the route${m ? `, ${plural(m, 'federal record')} to check` : ''}.` : 'No height, weight or truck restrictions found on this route.';
+  const why = rerouteText(state.reroute, truckRouter, auto);
+  const toll = tollText(choice, state.choices, { avoidTolls, engine: choice.route.engine });
+  setStatus(state.liveFailed ? `Route planned, but the live map check didn't finish, so warnings may be incomplete. ${why} ${toll} ${n || m ? found : ''}`.replace(/\s+/g, ' ').trim()
+    : [why, toll, found, `Planned in ${state.planSecs} s.`].filter(Boolean).join(' '), state.liveFailed || left ? 'err' : n || m ? 'warn' : '');
+  findTruckStops();
+  findHiddenDetours();
+}
+
+/** Route options, like a car GPS: tap one to use it */
+function renderChoices() {
+  const list = state.choices || [], tags = tagChoices(list);
+  $('#choiceCard').hidden = list.length < 2;
+  // the other options, gray under the chosen one; tap a gray line to switch, like a car GPS
+  layers.alts.clearLayers();
+  for (const c of list) if (c !== state.chosen && !state.drive) L.polyline(c.route.coords, { color: '#7d8590', weight: 7, opacity: 0.85 })
+    .bindTooltip(`${hhmm(c.route.duration || 0)} · ${miles(c.route.distance)} mi${tollLabel(c.route) ? ' · ' + tollLabel(c.route) : ''}`, { sticky: true })
+    .on('click', () => { stopDrive(); adopt(c); }).addTo(layers.alts);
+  $('#choiceList').replaceChildren(...list.map((c, i) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'choice';
+    b.setAttribute('aria-pressed', String(c === state.chosen));
+    const warn = c.hazards.filter(h => h.level !== 'ok').length, toll = tags.get(c).includes('No tolls') ? '' : tollLabel(c.route);
+    b.innerHTML = `<span class="tags">${tags.get(c).map(t => `<span class="tag">${esc(t)}</span>`).join('') || `<span class="tag plain">Route ${i + 1}</span>`}</span>
+      <b>${hhmm(c.route.duration || 0)}</b> <span>${miles(c.route.distance)} mi</span>${toll ? ` <span>${esc(toll)}</span>` : ''}
+      <span class="${warn ? 'w' : ''}">${warn ? plural(warn, 'warning') : 'no warnings'}</span>`;
+    b.addEventListener('click', () => { if (c !== state.chosen) { stopDrive(); adopt(c); } });
+    return b;
+  }));
+}
+
+/** One sentence on what automatic rerouting did, for the status line and the results card */
+function rerouteText(res, truckRouter, auto) {
+  const left = res.best.block.length, had = res.first.block.length;
+  if (!had) return '';
+  const what = list => { const c = list.filter(h => h.type === 'closed').length, o = list.length - c;
+    return [c ? plural(c, 'road closure') : '', o ? `${plural(o, 'spot')} your truck can't pass` : ''].filter(Boolean).join(' and '); };
+  if (res.cleared) {
+    const dMi = res.bestRoute.distance - res.firstRoute.distance;
+    const dMin = Math.round(((res.bestRoute.duration || 0) - (res.firstRoute.duration || 0)) / 60);
+    const extra = [Math.abs(dMi) >= 0.1 * MI ? `${dMi > 0 ? '+' : '−'}${miles(Math.abs(dMi))} mi` : '', dMin ? `${dMin > 0 ? '+' : '−'}${Math.abs(dMin)} min` : ''].filter(Boolean).join(', ');
+    return `Rerouted around ${what(res.first.block)}${extra ? ` (${extra} vs. the fastest route)` : ''}.`;
+  }
+  const fewer = res.rerouted ? ` Rerouting cleared ${had - left} of ${had}.` : '';
+  if (!truckRouter) return `Your truck can't pass ${plural(left, 'spot')} on this route and the free router has no other way.${fewer} Add a HERE key in Settings so Clearway can route around them.`;
+  return `Couldn't find a way around ${left === had ? 'them' : 'all of them'}: your truck still can't pass ${plural(left, 'spot')}.${fewer}${res.error ? ` (${res.error.message})` : ''} Don't drive this route as-is.`;
+}
+
+async function routeAround() {
+  if (!orsKey && !hereKey) { setStatus('Add a HERE or OpenRouteService key in Settings to reroute automatically.', 'warn'); return; }
+  const f = flagged(); if (!f.length) return;
+  stopDrive();
+  const btn = $('#avoidBtn'); btn.disabled = true;
+  try { state.avoid.push(...f.map(h => [h.lat, h.lng])); await computeRoute(); }
+  catch (err) { setStatus(err.message, 'err'); }
+  finally { btn.disabled = false; }
+}
+const flagged = () => state.hazards.filter(h => h.level !== 'ok');
+
+/* ---------- hours of service ---------- */
+function departure() { const v = $('#hosStart').value; const d = v ? new Date(v) : new Date(); return isNaN(d) ? new Date() : d; }
+function planTrip() {
+  if (!state.route) return;
+  state.tl = timeline(state.route, spec());
+  state.hos = planHOS(state.tl, { start: departure(), used: hours });
+}
+async function findTruckStops() {
+  const R = state.route, H = state.hos;
+  state.hosStops = H.stops.map(() => null);
+  renderPlan();
+  if (!H.stops.length) return;
+  const got = await findStops(R, H.stops, { offline: offlineStops });
+  if (state.route !== R) return;                                    // a newer plan replaced this one
+  state.hosStops = got;
+  renderPlan();
+}
+
+/* ---------- rendering ---------- */
+function drawRoute() {
+  const R = state.route;
+  layers.route.clearLayers(); layers.haz.clearLayers(); layers.plan.clearLayers();
+  L.polyline(R.coords, { color: '#000', weight: 9, opacity: 0.5 }).addTo(layers.route);
+  L.polyline(R.coords, { color: R.engine === 'osrm' ? '#f5a524' : '#12916a', weight: 6 }).addTo(layers.route);
+  state.stops.forEach((s, i) => {
+    const last = i === state.stops.length - 1;
+    L.marker([s.lat, s.lng], { icon: dotIcon(i === 0 ? '#12916a' : last ? '#e5484d' : '#2f81f7', i && !last ? String(i) : ''), title: s.label }).bindPopup(esc(s.label)).addTo(layers.route);
+  });
+  if (!state.drive) map.fitBounds(L.latLngBounds(R.coords), { padding: [30, 30] });   // while driving, stay on the truck
+}
+
+function hazPopup(h) {
+  const v = VERDICT[h.type][h.level], m = hazMargin(h);
+  return `<b>${esc(hazSign(h).txt)} · ${esc(h.kind)}</b><br>${esc(v)}${m ? ' (' + esc(m) + ')' : ''}<br>${esc(h.name || 'Unnamed road')} · mile ${esc(miles(h.along))}<br><small>${h.osm ? `${esc(h.src)}: ${esc(h.raw)} · <a href="${h.osm}" target="_blank" rel="noopener">view</a>` : `${esc(h.src || 'Source')}: ${esc(h.raw)}`}</small>`;
+}
+
+function render() {
+  const R = state.route; if (!R) return;
+  $('#results').hidden = false;
+  renderSaved();
+  $('#sumDist').textContent = miles(R.distance);
+  $('#sumTime').textContent = hhmm(driveSeconds(state.tl));
+  $('#sumEta').textContent = fmtTime(state.hos.arrival);
+  $('#sumEtaNote').textContent = state.hos.stops.length ? `with ${plural(state.hos.stops.length, 'required stop')}` : 'no required breaks';
+  const f = flagged(), severe = f.some(h => h.level === 'strike');
+  $('#sumRisk').textContent = f.length;
+  $('#sumRisk').style.color = severe ? 'var(--red)' : f.length ? 'var(--amber)' : 'var(--ok)';
+
+  const note = $('#engineNote'), who = `${ftIn(spec().heightM)}, ${profile.weightLb.toLocaleString('en-US')} lb${profile.hazmat ? ', hazmat' : ''}`;
+  const nAvoid = state.reroute?.avoidedSpots?.length || 0;                // problem spots, not the points used to steer around them
+  const avoiding = nAvoid ? ` · avoiding ${plural(nAvoid, 'spot')}` : '';
+  note.className = 'engine ' + (R.engine === 'osrm' ? 'car' : 'truck');
+  note.textContent = (R.engine === 'here' ? `HERE truck routing for ${who}${avoiding}. HERE plans around the restrictions it knows; any it couldn't avoid are listed below.`
+    : R.engine === 'ors' ? `OpenRouteService truck routing for ${who}${avoiding}. The map check below is a second opinion.`
+    : `Car routing (no API key): this route may use parkways or truck-restricted roads. Drive time is capped at ${profile.maxMph} mph. Add a key in Settings for truck-legal routing.`);
+  $('#dataNote').textContent = state.notes.join(' ');
+  const rr = state.reroute, rrText = rr ? rerouteText(rr, R.engine !== 'osrm', true) : '';
+  const dt = state.detours.filter(d => !d.declined);
+  const dtText = dt.length ? `Detouring around ${dt.length === 1 ? 'a road closure' : plural(dt.length, 'road closure')}: ${dt.map(d => d.text).join('; ')}. If ${dt.length === 1 ? 'it reopens' : 'one reopens'} while you drive, Clearway will offer the faster way.` : '';
+  const shown = [rrText, dtText && !rrText.includes('road closure') ? dtText : rr?.cleared && dtText ? 'If it reopens while you drive, Clearway will offer the faster way.' : ''].filter(Boolean).join(' ');
+  $('#rerouteNote').hidden = !shown;
+  $('#rerouteNote').textContent = shown;
+  $('#rerouteNote').className = 'engine ' + (rr?.cleared ? 'truck' : 'bad');
+  $('#avoidBtn').hidden = !f.length;
+
+  const show = $('#showOk').checked ? state.hazards : f;
+  layers.haz.clearLayers();
+  if (rr?.rerouted) L.polyline(rr.firstRoute.coords, { color: '#5b6573', weight: 4, opacity: 0.8, dashArray: '6 8', interactive: false }).addTo(layers.haz);
+  for (const h of rr?.avoidedSpots || []) {                         // what the fastest route would have hit, now avoided
+    const s = hazSign(h);
+    L.marker([h.lat, h.lng], { icon: signIcon(s.txt, s.cls.replace(/s-\w+/, 's-avoided')), title: 'Avoided' })
+      .bindPopup(`<b>Avoided:</b> ${esc(s.txt)} · ${esc(h.kind)}<br>${esc(h.name || 'Unnamed road')}<br><small>The fastest route goes through here. Your truck can't, so Clearway routed around it.</small>`).addTo(layers.haz);
+  }
+  for (const h of show) {
+    const s = hazSign(h);
+    L.marker([h.lat, h.lng], { icon: signIcon(s.txt, s.cls), zIndexOffset: h.level === 'strike' ? 1000 : 0 }).bindPopup(hazPopup(h)).addTo(layers.haz);
+  }
+  $('#hazList').innerHTML = show.length ? show.map(h => {
+    const s = hazSign(h), m = hazMargin(h);
+    return `<li class="lvl-${h.level}"><button type="button" data-i="${state.hazards.indexOf(h)}">
+      <span class="sign ${s.cls}">${esc(s.txt)}</span>
+      <span class="t"><b>${esc(VERDICT[h.type][h.level])}${m ? ` (${esc(m)})` : ''}</b>${esc(h.kind)}${h.name ? ' · ' + esc(h.name) : ''} · mile ${esc(miles(h.along))}</span>
+    </button></li>`;
+  }).join('') : `<li class="empty">${state.hazards.length ? `Your truck is within all ${state.hazards.length} mapped limits.` : state.liveFailed ? 'The live map check didn\'t finish, so this list may be incomplete.' : 'No mapped limits on this route.'}</li>`;
+
+  const fed = state.fed;
+  for (const r of fed) L.marker([r.lat, r.lng], { icon: signIcon(fedLabel(r), fedSignCls(r)) }).bindPopup(fedPopup(r)).addTo(layers.haz);
+  $('#fedCard').hidden = false;
+  $('#fedList').innerHTML = fedData.index === null
+    ? '<li class="empty">Federal bridge data isn\'t installed yet. Run <code>python3 tools/build_clearances.py --download</code> (see README).</li>'
+    : fed.length ? fed.map((r, i) => `
+    <li class="lvl-${SEVERE.has(r.concern) ? 'strike' : 'tight'}"><button type="button" data-f="${i}">
+      <span class="sign ${fedSignCls(r)}">${esc(fedLabel(r))}</span>
+      <span class="t"><b>${CONCERN[r.concern]}</b>${esc(FED_KIND[r.k])}${r.over && fedCategory(r.k) !== 'height' ? ' · ' + esc(r.over) : r.under ? ' · ' + esc(r.under) : ''} · mile ${esc(miles(r.along))}</span>
+    </button></li>`).join('') : '<li class="empty">No federal records of concern near this route.</li>';
+
+  $('#weighCard').hidden = !state.weigh.length;
+  $('#weighList').innerHTML = state.weigh.map((w, i) => `<li><button type="button" data-w="${i}"><span class="poi weigh" aria-hidden="true">W</span><span class="t"><b>${esc(w.name)}</b>mile ${esc(miles(w.along))}</span></button></li>`).join('');
+  for (const w of state.weigh) L.marker([w.lat, w.lng], { icon: weighIcon, title: w.name }).bindPopup(`<b>${esc(w.name)}</b><br>Weigh station · mile ${esc(miles(w.along))}<br><small>Open or closed status isn't known. Watch the signs.</small>`).addTo(layers.haz);
+
+  $('#steps').innerHTML = R.steps.map((s, i) => `<li data-i="${i}">${esc(s.text)}<span>${s.dist ? miles(s.dist) + ' mi' : ''}</span></li>`).join('');
+  renderPlan();
+}
+
+function renderPlan() {
+  const H = state.hos; if (!H) return;
+  layers.plan.clearLayers();
+  $('#planSummary').textContent = H.stops.length
+    ? `${hhmm(driveSeconds(state.tl))} of driving plus ${plural(H.stops.filter(s => s.type === 'break').length, 'break')}${H.stops.some(s => s.type !== 'break') ? ` and ${plural(H.stops.filter(s => s.type !== 'break').length, 'overnight rest')}` : ''}. Arrive ${fmtTime(H.arrival)}.`
+    : `No required breaks: ${hhmm(driveSeconds(state.tl))} of driving fits in your hours. Arrive ${fmtTime(H.arrival)}.`;
+  $('#planList').innerHTML = H.stops.map((st, i) => {
+    const picks = state.hosStops[i];
+    const where = picks == null ? '<span class="muted">Finding truck stops…</span>'
+      : picks.error ? '<span class="muted">Couldn\'t reach the map server to look for truck stops. Build offline data for this trip\'s states (see README), or try again later.</span>'
+      : picks.length ? picks.map((p, j) => `<button type="button" class="pick" data-s="${i}" data-p="${j}"><b>${esc(p.tags.name || p.kind)}</b> ${esc(p.kind)} · mile ${esc(miles(p.along))}${p.off > 400 ? ` · ${(p.off / MI).toFixed(1)} mi off route` : ''}</button>`).join('')
+      : '<span class="muted">No truck stops found in the 60 miles before this point. Plan this one by hand.</span>';
+    return `<li><div class="plan-head"><b>${STOP_LABEL[st.type]}</b> by mile ${esc(miles(st.along))} · ${esc(fmtTime(st.at))}</div>${where}</li>`;
+  }).join('') || '<li class="empty">Nothing to schedule.</li>';
+  H.stops.forEach((st, i) => {
+    const p = pointAt(state.route, st.along);
+    L.marker(p, { icon: dotIcon('#7c5cff', st.type === 'break' ? '½' : 'Z'), title: STOP_LABEL[st.type] }).bindPopup(`${esc(STOP_LABEL[st.type])} due by mile ${esc(miles(st.along))}<br>${esc(fmtTime(st.at))}`).addTo(layers.plan);
+    for (const pk of Array.isArray(state.hosStops[i]) ? state.hosStops[i] : []) L.marker([pk.lat, pk.lng], { icon: poiIcon, title: pk.tags.name || pk.kind }).bindPopup(`<b>${esc(pk.tags.name || pk.kind)}</b><br>${esc(pk.kind)} · mile ${esc(miles(pk.along))}`).addTo(layers.plan);
+  });
+}
+
+/* ---------- export ---------- */
+function exportGPX() {
+  const R = state.route; if (!R) return;
+  const x = s => esc(String(s)).replace(/&#39;/g, '&apos;');
+  const wpt = (lat, lng, name, desc) => `<wpt lat="${lat.toFixed(6)}" lon="${lng.toFixed(6)}"><name>${x(name)}</name>${desc ? `<desc>${x(desc)}</desc>` : ''}</wpt>`;
+  const w = [
+    ...state.stops.map((s, i) => wpt(s.lat, s.lng, i === 0 ? 'Start' : i === state.stops.length - 1 ? 'Destination' : `Stop ${i}`, s.label)),
+    ...flagged().map(h => wpt(h.lat, h.lng, `${hazSign(h).txt} ${h.kind}`, `${VERDICT[h.type][h.level]} · mile ${miles(h.along)}`)),
+    ...state.fed.map(r => wpt(r.lat, r.lng, `${fedLabel(r)} ${FED_KIND[r.k]}`, CONCERN[r.concern])),
+    ...state.hosStops.filter(Array.isArray).flat().map(p => wpt(p.lat, p.lng, p.tags.name || p.kind, p.kind))
+  ];
+  const trk = simplify(R.coords, 5).map(([a, b]) => `<trkpt lat="${a.toFixed(6)}" lon="${b.toFixed(6)}"/>`).join('');
+  const gpx = `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Clearway" xmlns="http://www.topografix.com/GPX/1/1">\n${w.join('\n')}\n<trk><name>${x(state.stops[0].label)} to ${x(state.stops.at(-1).label)}</name><trkseg>${trk}</trkseg></trk>\n</gpx>\n`;
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([gpx], { type: 'application/gpx+xml' }));
+  a.download = 'clearway-route.gpx';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  setStatus('Saved clearway-route.gpx.');
+}
+function tripSummary() {
+  const R = state.route, H = state.hos, sp = spec();
+  const lines = [
+    `Clearway trip: ${state.stops.map(s => s.label).join(' → ')}`,
+    `Truck: ${ftIn(sp.heightM)}, ${profile.weightLb.toLocaleString('en-US')} lb${profile.hazmat ? ', hazmat' : ''}`,
+    `${miles(R.distance)} mi · ${hhmm(driveSeconds(state.tl))} driving · leave ${fmtTime(departure())} · arrive ${fmtTime(H.arrival)}`,
+    `Routing: ${R.engine === 'here' ? 'HERE truck' : R.engine === 'ors' ? 'OpenRouteService truck' : 'car routing (not truck-checked)'}`,
+    '', flagged().length ? 'Warnings:' : 'No mapped restrictions on the route.',
+    ...flagged().map(h => `  mile ${miles(h.along)}: ${hazSign(h).txt} ${h.kind}${h.name ? ' (' + h.name + ')' : ''}: ${VERDICT[h.type][h.level]}`),
+    ...(state.fed.length ? ['', 'Federal records to check:', ...state.fed.map(r => `  mile ${miles(r.along)}: ${fedLabel(r)} ${FED_KIND[r.k]}: ${CONCERN[r.concern]}`)] : []),
+    ...(H.stops.length ? ['', 'Hours-of-service plan:', ...H.stops.map((st, i) => `  ${STOP_LABEL[st.type]} by mile ${miles(st.along)} (${fmtTime(st.at)})${Array.isArray(state.hosStops[i]) && state.hosStops[i][0] ? ': ' + (state.hosStops[i][0].tags.name || state.hosStops[i][0].kind) + ', mile ' + miles(state.hosStops[i][0].along) : ''}`)] : []),
+    '', 'Map data can be wrong. Posted signs always win.'
+  ];
+  return lines.join('\n');
+}
+async function copyLink() {
+  const url = `${location.origin}${location.pathname}?trip=${encodeURIComponent(encodeTrip(state.stops))}`;
+  try { await navigator.clipboard.writeText(url); setStatus('Trip link copied. Whoever opens it gets the same stops, with their own truck profile.'); }
+  catch { setStatus('Copying was blocked by the browser.', 'err'); }
+}
+async function copySummary() {
+  try { await navigator.clipboard.writeText(tripSummary()); setStatus('Trip summary copied.'); }
+  catch { setStatus('Copying was blocked by the browser.', 'err'); }
+}
+
+/* ---------- drive mode (simulation or real GPS) ---------- */
+function say(text) { try { speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(text)); } catch {} }
+function banner(html, cls = '') { const b = $('#banner'); b.innerHTML = html; b.className = cls; b.hidden = !html; }
+
+/** Everything the driver should hear about, in route order */
+function alertItems() {
+  const sp = spec(), you = `Your truck is ${ftIn(sp.heightM, true)}.`;
+  const osm = flagged().map(h => {
+    const what = h.type === 'height' ? `${ftIn(h.limit)} clearance` : h.type === 'ban' || h.type === 'restrict' ? h.kind : `${tons(h.limit)} ${h.type === 'axle' ? 'axle' : 'weight'} limit`;
+    const speak = w => h.type === 'height' ? `Warning. Low clearance in ${w}. ${ftIn(h.limit, true)}. ${you}`
+      : h.type === 'ban' ? `Warning. ${h.raw === 'no' ? 'Trucks prohibited' : 'Local deliveries only'} in ${w}.`
+      : h.type === 'restrict' ? `Warning. Truck restriction in ${w}.`
+      : `Warning. ${tons(h.limit, true)} ${h.type === 'axle' ? 'axle' : 'weight'} limit in ${w}. You are ${lbs(h.type === 'axle' ? sp.axleKg : sp.grossKg).replace(' lb', ' pounds')}.`;
+    return { id: h.id, along: h.along, what, why: VERDICT[h.type][h.level], sure: true, name: h.name || h.kind, speak };
+  });
+  const fed = state.fed.map(r => {
+    const c = r.concern;
+    const what = r.k === 'K' ? 'Closed bridge' : r.k === 'P' ? (r.wt != null ? `${tons(r.wt * 1000)} weight limit` : 'Weight-posted bridge')
+      : c === 'narrow' ? `${ftIn(r.h)} wide opening` : r.v != null ? `${ftIn(r.v)} clearance` : 'Rail bridge, height unknown';
+    const speak = w => r.k === 'K' ? `Caution. Possible closed bridge in ${w}.`
+      : r.k === 'P' ? `Caution. Possible weight-posted bridge in ${w}. Check the sign.`
+      : c === 'narrow' ? `Caution. Narrow opening in ${w}.`
+      : c === 'unknown' ? `Caution. Railroad bridge in ${w}. Clearance unknown. Check the sign.`
+      : `Caution. Possible low clearance in ${w}. ${ftIn(r.v, true)}. ${you}`;
+    return { id: r.id + r.k, along: r.along, what, why: CONCERN[c], sure: false, name: r.k === 'P' || r.k === 'K' ? r.over || FED_KIND[r.k] : r.under || r.over || FED_KIND[r.k], speak };
+  });
+  return [...osm, ...fed].sort((a, b) => a.along - b.along);
+}
+
+function showMe(p) {
+  layers.me.clearLayers();
+  L.marker(p, { icon: L.divIcon({ className: 'clr', html: '<span class="me"></span>', iconAnchor: [9, 9] }) }).addTo(layers.me);
+  if (state.drive?.follow) map.setView(p, Math.max(map.getZoom(), 15), { animate: false });
+}
+
+function tick(along, p, where = 'on', speedMps = null) {
+  const D = state.drive, R = state.route;
+  showMe(p);
+  const limit = speedAt(R, along);
+  showSpeed(limit, speedMps);
+
+  const step = R.steps.find(s => s.along > along + 5);
+  const toStep = step ? `${esc(step.text)} in ${miles(step.along - along)} mi` : 'Arriving';
+  const arrow = arrowSvg(step ? step.man : 'arrive');
+  const carMsg = { R, along, pos: p, heading: D.heading ?? null, destination: state.stops.at(-1)?.label || '', speedLimitMph: mphSign(limit), speedMph: speedMps == null ? null : speedMps / (MI / 3600) };
+  const nextStop = state.hos?.stops.find(s => s.along > along);
+  const hosLine = nextStop ? ` · ${STOP_LABEL[nextStop.type]} due in ${hhmm(Math.max(0, nextStop.driven - secsAt(state.tl, along)))}` : '';
+  const next = alertItems().find(a => a.along > along - 10);
+  const scale = state.weigh.find(w => w.along > along - 10 && w.along - along < 2 * MI);
+
+  if (where === 'maybe') { banner(`Leaving the route? <small>Checking your position… next: ${toStep}</small>`, 'warn'); return; }
+  let carWarn = null;
+  if (next && next.along - along < 2 * MI) {
+    const d = next.along - along;
+    banner(`⚠ ${esc(next.what)} in ${d < 300 ? Math.round(d / FT) + ' ft' : miles(d) + ' mi'}${next.sure ? '' : ' (federal record, unconfirmed)'} <small>${esc(next.why)} · ${esc(next.name)} · next: ${toStep}</small>`, 'alert');
+    carWarn = { id: next.id, text: `${next.what} in ${d < 300 ? Math.round(d / FT) + ' ft' : miles(d) + ' mi'}`, detail: `${next.why} · ${next.name}`, distanceM: d, kind: next.sure ? 'warning' : 'caution' };
+    for (const [th, words] of ALERT_AT) {
+      const key = next.id + th;
+      if (d <= th && !D.spoken.has(key)) { D.spoken.add(key); say(next.speak(words)); carAlert(carWarn); }
+    }
+  } else if (scale) {
+    const d = scale.along - along;
+    banner(`Weigh station in ${d < 300 ? Math.round(d / FT) + ' ft' : miles(d) + ' mi'} <small>${esc(scale.name)} · next: ${toStep}</small>`);
+    carWarn = { id: 'w' + scale.id, text: `Weigh station in ${miles(d)} mi`, detail: scale.name, distanceM: d, kind: 'weigh' };
+    if (d <= MI && !D.spoken.has('w' + scale.id)) { D.spoken.add('w' + scale.id); say('Weigh station in one mile.'); carAlert(carWarn); }
+  } else banner(`<span class="turn">${arrow}<span>${toStep}<small>${esc(hosLine.replace(/^ · /, ''))}</small></span></span>`);
+  const car = carPayload({ ...carMsg, alert: carWarn });
+  sendToCar(car);
+  $('#dbEta').textContent = new Date(car.etaMs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  $('#dbLeft').textContent = `${miles(car.remainingM)} mi · ${hhmm(car.remainingS)}${flagged().filter(h => h.along > along).length ? ` · ${plural(flagged().filter(h => h.along > along).length, 'warning')} left` : ''}`;
+}
+
+/** Posted limit (from HERE, for this vehicle) and the truck's speed, bottom-left of the map; warn when well over */
+function showSpeed(limitMps, speedMps) {
+  const D = state.drive, lim = mphSign(limitMps), box = $('#speedBox');
+  box.hidden = lim == null && speedMps == null;
+  $('#limitSign').hidden = lim == null;
+  $('#limitVal').textContent = lim ?? '';
+  $('#speedVal').textContent = speedMps == null ? '–' : Math.round(speedMps / (MI / 3600));
+  const v = D?.speeding?.update({ mps: speedMps, limitMps }) || 'ok';
+  box.classList.toggle('over', v !== 'ok');
+  if (v === 'warn') say(`You are over the speed limit. The limit is ${lim} miles per hour.`);
+}
+
+/** Keep the phone screen on while navigating (where the browser allows it) */
+async function keepAwake(on) {
+  try {
+    if (on && navigator.wakeLock && document.visibilityState === 'visible') state.wake = await navigator.wakeLock.request('screen');
+    else if (!on && state.wake) { await state.wake.release(); state.wake = null; }
+  } catch { state.wake = null; }
+}
+document.addEventListener('visibilitychange', () => { if (state.drive && document.visibilityState === 'visible') keepAwake(true); });
+
+/** A route with a spot the truck can't pass needs a second, deliberate press to drive */
+function okToDrive() {
+  const n = state.hazards.filter(h => h.level === 'strike').length;
+  if (!n || state.unsafeOk) return true;
+  state.unsafeOk = true;
+  setStatus(`This route still has ${plural(n, 'spot')} your truck can't pass. Pick another route, or press the drive button again to drive it anyway.`, 'err');
+  say('Warning. This route has a spot your truck cannot pass.');
+  return false;
+}
+
+function startSim() {
+  if (!okToDrive()) return;
+  layers.alts.clearLayers();
+  if (!state.route) return;
+  stopDrive();
+  const R = state.route, speed = 55 * MI / 3600 * 15;              // 55 mph at 15× speed
+  let along = 0;
+  state.drive = { follow: true, spoken: new Set(), lastAlong: 0, timer: setInterval(() => {
+    if (state.drive.rerouting || state.route !== R) return;
+    along += speed * 0.25;
+    if (along >= R.distance) { stopDrive(); banner('Arrived (simulation finished)'); return; }
+    const p = pointAt(R, along); state.drive.lastAlong = along; state.drive.lastP = p;
+    tick(along, p, 'on', 55 * MI / 3600);
+  }, 250) };
+  state.drive.closureTimer = setInterval(checkClosures, CLOSURE_POLL_MS);
+  state.drive.speeding = speedMonitor();
+  keepAwake(true);
+  say('Simulation started.');
+  toggleDriveButtons(true);
+}
+function startGPS() {
+  if (!okToDrive()) return;
+  layers.alts.clearLayers();
+  if (!state.route) return;
+  if (!navigator.geolocation && !isNative()) { setStatus('This browser has no GPS access.', 'err'); return; }
+  stopDrive();
+  const D = state.drive = { follow: true, spoken: new Set(), off: offRouteMonitor(), speeding: speedMonitor(), lastAlong: 0, closureTimer: setInterval(checkClosures, CLOSURE_POLL_MS) };
+  watchPosition(pos => {
+    if (pos.coords.heading != null && !isNaN(pos.coords.heading)) D.heading = pos.coords.heading;
+    onFix([pos.coords.latitude, pos.coords.longitude], pos.coords.accuracy || 0, pos.coords.speed ?? null);
+  }, err => gpsError(err))
+    .then(stop => { if (state.drive === D) D.unwatch = stop; else stop(); })      // stopped before GPS started
+    .catch(err => gpsError({ code: 2, message: err.message }));
+  keepAwake(true);
+  say('Navigation started.');
+  toggleDriveButtons(true);
+}
+/** GPS trouble while driving: a lost signal is normal (tunnels, garages) and the watch keeps trying; only a refusal ends it */
+function gpsError(err) {
+  if (err.code === 1) {                                               // PERMISSION_DENIED
+    stopDrive();
+    setStatus('GPS access was refused. Allow location for this site (it must be opened over https or on localhost).', 'err');
+  } else if (state.drive && !state.drive.rerouting) {
+    banner('GPS signal lost <small>Keep following the last directions. Clearway picks up again when the signal is back.</small>', 'warn');
+  }
+}
+
+/** One GPS fix while driving: follow the route, or reroute from here once we're sure the driver left it */
+function onFix(p, accuracy = 0, speedMps = null) {
+  const D = state.drive; if (!D) return;
+  if (D.rerouting) { showMe(p); return; }
+  D.lastP = p;
+  const s = snap(state.route, p);
+  const where = D.off.update({ offBy: s.d, accuracy });
+  if (where === 'on') D.lastAlong = s.along;
+  if (where === 'off' && $('#driveReroute').checked) { driveReroute(p); return; }
+  tick(where === 'on' ? s.along : D.lastAlong, p, where === 'unsure' ? 'on' : where === 'off' ? 'maybe' : where, speedMps);
+}
+
+/** Off route: plan a new truck-safe route from the truck's position to the stops still ahead */
+async function driveReroute(p, { title = 'Off route', doing = 'Finding a new truck route from here…', speak = 'Off route. Finding a new truck route.', insert = null } = {}) {
+  const D = state.drive, R = state.route, before = state.stops;
+  if (!navigator.onLine) {                                           // no service: nothing to plan with
+    D.off?.rerouted();
+    banner(`No service <small>Clearway can't find a new route offline. When it's safe, turn around and head back to the planned route.</small>`, 'alert');
+    say('No service. Clearway cannot find a new route. Head back to the planned route when it is safe.');
+    return;
+  }
+  D.rerouting = true;
+  D.off?.rerouted();
+  showMe(p);
+  banner(`${esc(title)} <small>${esc(doing)}</small>`, 'warn');
+  if (speak) say(speak);
+  const ahead = stopsAhead(before, before.map(s => snap(R, [s.lat, s.lng]).along), D.lastAlong);
+  state.stops = [{ lat: p[0], lng: p[1], label: 'Your position' }, ...(insert ? [insert] : []), ...ahead];
+  try {
+    await computeRoute();
+    if (state.drive !== D) return;                                  // the driver pressed Stop meanwhile
+    D.lastAlong = 0;
+    const left = state.reroute?.best.block.length || 0;
+    if (left) {
+      banner(`New route still has ${plural(left, 'spot')} your truck can't pass <small>Pull over and check the route before continuing.</small>`, 'alert');
+      say('Warning. The new route has a spot your truck cannot pass. Pull over and check the route.');
+    } else {
+      say(state.reroute?.cleared ? `New route ready. It avoids ${state.reroute.avoidedSpots.every(h => h.type === 'closed') ? 'the road closure' : 'a spot your truck cannot pass'}.` : 'New route ready.');
+      tick(0, p);
+    }
+  } catch (err) {
+    state.stops = before;
+    if (state.drive !== D) return;
+    banner(`Off route <small>Couldn't get a new route (${esc(err.message)}). Head back to the route or pull over to re-plan. Trying again shortly.</small>`, 'warn');
+    say('Could not get a new route.');
+  } finally { D.rerouting = false; }
+}
+
+/* ---------- live road closures while driving ---------- */
+/** Every few minutes: a new closure on the road ahead → detour; a closure we're detouring around reopened → offer the faster way */
+async function checkClosures() {
+  const D = state.drive;
+  if (!D || D.rerouting || D.checking || !closuresOn() || !D.lastP || !navigator.onLine) return;
+  D.checking = true;
+  try {
+    const R = state.route, from = D.lastAlong || 0;
+    const ahead = closuresOnRoute(R, await closuresAlong(hereKey, stretch(R, from, from + CLOSURE_AHEAD)), { fromAlong: from, aheadM: CLOSURE_AHEAD });
+    if (state.drive !== D || state.route !== R) return;
+    if (ahead.length) {
+      const c = ahead[0], d = Math.max(0, c.along - from);
+      addDetour(c);
+      D.checking = false;
+      say(`Road closed ahead in ${d < MI ? 'less than a mile' : Math.round(d / MI) + ' miles'}. Finding a detour.`);
+      await driveReroute(D.lastP, { title: `Road closed ahead in ${miles(d)} mi`, doing: `${c.text}. Finding a detour…`, speak: '' });
+      return;
+    }
+    if (!$('#offer').hidden) return;                                // one offer at a time
+    for (const det of state.detours.filter(x => !x.declined)) {
+      const fresh = await hereIncidents(hereKey, `circle:${det.lat},${det.lng};r=150`);
+      if (state.drive !== D || state.route !== R) return;
+      if (stillClosed(det, fresh)) continue;
+      // reopened: how long would the way through it take from here?
+      const stops = [{ lat: D.lastP[0], lng: D.lastP[1], label: 'Your position' }, ...stopsAhead(state.stops, state.stops.map(s => snap(R, [s.lat, s.lng]).along), from)];
+      const alt = await routeHERE(stops, spec(), hereKey, state.avoid.filter(a => !nearSpot(a, det.lat, det.lng)));
+      if (state.drive !== D || state.route !== R) return;
+      const mins = worthOffering((R.duration || 0) * (1 - from / R.distance), alt.duration || Infinity);
+      if (!mins) { det.declined = true; continue; }                // reopened, but the detour is about as quick now
+      offerReopened(det, mins);
+      return;
+    }
+  } catch (err) { console.warn('Closure check:', err.message); }
+  finally { if (state.drive === D) D.checking = false; }
+}
+
+let offerTimer = null;
+function offerReopened(det, mins) {
+  $('#offerText').innerHTML = `Road reopened <small>${esc(det.text)} is open again. Going back that way saves about ${mins} min.</small>`;
+  $('#offer').hidden = false;
+  $('#offer').dataset.id = det.id;
+  say(`The road closure ahead has been lifted. A route that saves about ${mins} minutes is available.`);
+  clearTimeout(offerTimer);
+  offerTimer = setTimeout(() => declineOffer(), 2 * 60 * 1000);   // the chance to turn back passes; stay on the detour
+}
+function hideOffer() { clearTimeout(offerTimer); const o = $('#offer'); if (o) o.hidden = true; }
+function declineOffer() {
+  const det = state.detours.find(d => d.id === $('#offer').dataset.id);
+  if (det) det.declined = true;
+  hideOffer();
+}
+async function acceptOffer() {
+  const D = state.drive, det = state.detours.find(d => d.id === $('#offer').dataset.id);
+  hideOffer();
+  if (!D || !det) return;
+  state.detours = state.detours.filter(d => d !== det);
+  state.avoid = state.avoid.filter(a => !nearSpot(a, det.lat, det.lng));
+  await driveReroute(D.lastP, { title: 'Taking the reopened road', doing: 'Planning the faster route…', speak: '' });
+}
+
+/* ---------- save for offline ---------- */
+let saved = null;                                                    // the trip saved on this device, if any
+let packLayer = null;
+const packUrl = () => $('#mapPack').value.trim() || 'data/map/clearway.pmtiles';
+const lib = () => window.pmtiles && window.protomapsL ? window.pmtiles : null;
+
+/** Without service, draw the map from the saved map pack instead of OpenStreetMap's tile server */
+function useOfflineMap(on) {
+  if (on && !lib()) return;
+  if (on && !packLayer) {
+    const src = new SavedRangeSource(packUrl(), pmtiles.FetchSource);
+    src.offlineOnly = true;
+    const pm = new pmtiles.PMTiles(src);
+    // outside the saved strip there are no tiles: leave that part of the map blank instead of erroring
+    const quiet = { getZxy: (z, x, y, signal) => pm.getZxy(z, x, y, signal).catch(() => undefined) };
+    packLayer = protomapsL.leafletLayer({
+    url: quiet, flavor: 'light', lang: 'en', maxDataZoom: OFFLINE_MAX_ZOOM,
+    attribution: '&copy; <a href="https://openstreetmap.org/copyright">OpenStreetMap</a> contributors · <a href="https://protomaps.com">Protomaps</a>' });
+  }
+  if (on) { map.removeLayer(osmLayer); packLayer.addTo(map); } else { if (packLayer) map.removeLayer(packLayer); osmLayer.addTo(map); }
+  state.offlineMap = on;
+}
+
+function renderSaved() {
+  $('#savedCard').hidden = !saved;
+  if (saved) {
+    const when = new Date(saved.savedAt).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    $('#savedText').textContent = `${tripName(saved)} · saved ${when}${saved.map?.tiles ? ` · map ${mb(saved.map.bytes)} MB` : ' · no map'}`;
+  }
+  if (state.route) $('#offlineBtn').textContent = sameTrip(saved, state.stops) ? 'Saved for offline ✓' : 'Save for offline';
+}
+
+async function openSaveDialog() {
+  if (!state.route) return;
+  const dlg = $('#offlineDlg'), R = state.route;
+  $('#offlineAck').checked = false;
+  $('#offlineGo').disabled = true;
+  $('#offlineGo').hidden = false;
+  $('#offlineProgress').hidden = true;
+  $('#offlineDone').textContent = '';
+  $('#offlineTrip').textContent = `${miles(R.distance)} mi route with ${plural(R.steps.length, 'direction')}, ${plural(flagged().length, 'warning')}, ${plural(state.weigh.length, 'weigh station')}, and your break plan with truck stops.`;
+  $('#offlineMap').textContent = 'Checking for a map pack…';
+  dlg.showModal();
+  const ok = lib() && await packAvailable(packUrl());
+  dlg.dataset.pack = ok ? '1' : '';
+  $('#offlineMap').textContent = ok
+    ? `Map along the route: about ${mb(estimateBytes(corridorTiles(R, { spots: state.stops.map(s => [s.lat, s.lng]) })))} MB, from your map pack. Street detail around every turn and stop.`
+    : `No map pack found at ${packUrl()}, so only the trip is saved. The map will show just the areas you've already looked at. To save the map too, build a map pack (see README, "Offline map pack").`;
+}
+
+async function saveForOffline() {
+  const R = state.route, dlg = $('#offlineDlg'), bar = $('#offlineProgress');
+  $('#offlineGo').disabled = true;
+  await keepStorage();
+  let map = null;
+  try {
+    if (dlg.dataset.pack) {
+      bar.hidden = false;
+      map = await downloadMap(R, { url: packUrl(), lib: pmtiles, spots: state.stops.map(s => [s.lat, s.lng]),
+        onProgress: (n, total, bytes) => { bar.max = total; bar.value = n; $('#offlineDone').textContent = `Downloading map… ${n} of ${total} tiles (${mb(bytes)} MB)`; } });
+    }
+    saved = tripSnapshot(state, { map, packUrl: map ? packUrl() : null });
+    await saveTrip(saved);
+    $('#offlineDone').textContent = map
+      ? `Saved: the trip and ${map.tiles.toLocaleString()} map tiles (${mb(map.bytes)} MB) are on this device.${map.missing ? ` ${map.missing} tiles at the edges weren't in your map pack.` : ''}`
+      : 'Saved: the trip is on this device (no map).';
+    $('#offlineGo').hidden = true;
+    renderSaved();
+  } catch (err) {
+    console.error(err);
+    $('#offlineDone').textContent = `Couldn't save: ${err.message}. ${/quota/i.test(err.name + err.message) ? 'Your device is out of storage space for this site.' : 'Check your connection and try again.'}`;
+    $('#offlineGo').disabled = false;
+  }
+}
+
+/** Open the saved trip without any network: route, warnings, plan and map all come from the device */
+function openSaved() {
+  if (!saved) return;
+  stopDrive();
+  state.stops = saved.stops;
+  state.route = prepRoute(structuredClone(saved.route));
+  Object.assign(state, { hazards: saved.hazards, fed: saved.fed, weigh: saved.weigh, avoid: saved.avoid || [], detours: saved.detours || [],
+    notes: [...(saved.notes || []), 'Opened from the trip saved on this device.'], reroute: null, liveFailed: false, planSecs: '0.0' });
+  $('#stopList').replaceChildren(...saved.stops.map(s => { const row = stopRow(s.label), inp = row.querySelector('input'); inp.dataset.lat = s.lat; inp.dataset.lng = s.lng; return row; }));
+  relabel(); updateStars();
+  planTrip();
+  state.hosStops = saved.hosStops?.length === state.hos.stops.length ? saved.hosStops : state.hos.stops.map(() => null);
+  if (!navigator.onLine && saved.map) useOfflineMap(true);
+  drawRoute();
+  render();
+  renderPlan();
+  renderSaved();
+  setStatus(navigator.onLine ? `Opened your saved trip: ${tripName(saved)}.`
+    : `Offline: opened your saved trip. Clearway will follow this route only. It can't reroute you or give you alternative routes until you have service.`, navigator.onLine ? '' : 'warn');
+}
+
+async function removeSaved() {
+  await deleteTrip();
+  saved = null;
+  if (state.offlineMap) useOfflineMap(false);
+  renderSaved();
+}
+
+function stopDrive() {
+  const D = state.drive; if (!D) return;
+  if (D.timer) clearInterval(D.timer);
+  if (D.closureTimer) clearInterval(D.closureTimer);
+  hideOffer();
+  D.unwatch?.();
+  state.drive = null; layers.me.clearLayers(); banner('');
+  $('#speedBox').hidden = true;
+  keepAwake(false);
+  carEnd();
+  toggleDriveButtons(false);
+}
+function toggleDriveButtons(on) {
+  $('#stopBtn').hidden = !on; $('#simBtn').hidden = on; $('#gpsBtn').hidden = on;
+  $('#driveBar').hidden = !on;
+  document.body.classList.toggle('driving', on);                      // phones: full-screen map while driving
+  if (!on) { document.body.classList.remove('finding'); $('#dbFind').setAttribute('aria-expanded', 'false'); }
+  setTimeout(() => map.invalidateSize(), 50);
+}
+
+/* ---------- explore: limits in the current map view ---------- */
+async function scanView() {
+  if (map.getZoom() < 12) { setStatus('Zoom in to town level (12+) to scan an area.', 'warn'); return; }
+  const btn = $('#areaBtn'), label = btn.textContent; btn.disabled = true; btn.textContent = 'Scanning…';
+  try {
+    const b = map.getBounds(), box = [b.getSouth(), b.getWest(), b.getNorth(), b.getEast()], sp = spec();
+    let els, src = 'offline';
+    const idx = await osmData.getIndex(), c = map.getCenter();
+    const covered = idx && Object.values(idx.states).some(s => c.lat >= s.bbox[0] && c.lat <= s.bbox[2] && c.lng >= s.bbox[1] && c.lng <= s.bbox[3]);
+    if (covered) els = (await osmData.rows(box)).filter(r => r.k !== 'p').map(toElement);
+    else {
+      src = 'live';
+      const bb = box.map(v => v.toFixed(5)).join(',');
+      const sel = ['way["maxheight"]', 'node["maxheight"]', 'way["maxheight:physical"]', 'way["maxweight"]', 'way["maxweight:hgv"]', 'way["maxaxleload"]'].map(s => `${s}(${bb});`).join('');
+      els = (await overpass(`[out:json][timeout:40];(${sel});out geom;`, { attempts: 3 })).elements;
+    }
+    layers.area.clearLayers();
+    let n = 0;
+    for (const el of els) {
+      const t = el.tags || {};
+      const p = el.type === 'node' ? [el.lat, el.lon] : el.geometry && [el.geometry[el.geometry.length >> 1].lat, el.geometry[el.geometry.length >> 1].lon];
+      if (!p) continue;
+      for (const l of limitsOf(t)) {
+        if (!exceeds(l, sp)) continue;
+        n++;
+        const s = hazSign({ ...l, level: 'dim' });
+        L.marker(p, { icon: signIcon(s.txt, s.cls) }).bindPopup(`${esc(s.txt)} · ${esc(l.kind)}<br>${esc(t.name || '')}`).addTo(layers.area);
+      }
+    }
+    let m = 0;
+    for (const r of await fedData.rows(box)) {
+      if (!fedConcern(r, sp)) continue;
+      m++;
+      L.marker([r.lat, r.lng], { icon: signIcon(fedLabel(r), fedSignCls(r)) }).bindPopup(fedPopup(r)).addTo(layers.area);
+    }
+    setStatus(`${plural(n, 'mapped limit')} your truck exceeds in view (${src} map data)${fedData.index ? `, plus ${plural(m, 'federal record')} (dashed)` : ''}.`, n || m ? 'warn' : '');
+  } catch (err) { setStatus(err.message, 'err'); }
+  finally { btn.disabled = false; btn.textContent = label; }
+}
+
+/* ---------- profile, hours and settings ---------- */
+const FIELDS = ['hFt', 'hIn', 'weightLb', 'lengthFt', 'widthIn', 'axleLb', 'bufferIn', 'maxMph', 'axles'];
+function chip() { $('#truckChip').textContent = `${ftIn(spec().heightM)} · ${Math.round(profile.weightLb / 1000)}k lb${profile.hazmat ? ' · HM' : ''}`; }
+function refreshChecks() {
+  if (!state.route) return;
+  classify(state.hazards, spec(), { stopAlongs: stopAlongs(state.route) });
+  fedAlongRoute(state.route, state.hazards, spec()).then(f => { state.fed = f; planTrip(); render(); findTruckStops(); });
+}
+for (const k of FIELDS) {
+  const el = $('#p-' + k); el.value = profile[k];
+  el.addEventListener('input', () => {
+    const v = parseFloat(el.value); if (!Number.isFinite(v)) return;
+    profile[k] = v; store.set('cw.profile', profile); chip(); refreshChecks();
+  });
+}
+$('#p-hazmat').checked = profile.hazmat;
+$('#p-hazmat').addEventListener('change', e => { profile.hazmat = e.target.checked; store.set('cw.profile', profile); chip(); });
+$('#truckChip').addEventListener('click', () => { const d = $('#truckDetails'); d.open = true; d.scrollIntoView({ behavior: 'smooth' }); $('#p-hFt').focus(); });
+chip();
+
+for (const k of ['drive', 'duty', 'cycle']) {
+  const el = $('#h-' + k); el.value = hours[k];
+  el.addEventListener('change', () => {
+    const v = parseFloat(el.value); hours[k] = Number.isFinite(v) ? v : 0; store.set('cw.hours', hours);
+    if (state.route) { planTrip(); render(); findTruckStops(); }
+  });
+}
+const localNow = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset(), 0, 0); return d.toISOString().slice(0, 16); };
+$('#hosStart').value = localNow();
+$('#hosStart').addEventListener('change', () => { if (state.route) { planTrip(); render(); findTruckStops(); } });
+
+async function dataStatus() {
+  const [osm, fed] = await Promise.all([osmData.getIndex(), fedData.getIndex()]);
+  $('#dataStatus').textContent = (osm ? `Offline map data: ${Object.keys(osm.states).join(', ')} (built ${osm.built}).` : 'Offline map data: not installed. Long trips will depend on the public map server.')
+    + ' ' + (fed ? `Federal bridge data: built ${fed.built}.` : 'Federal bridge data: not installed.');
+}
+
+/* ---------- wiring ---------- */
+/* a shared ?trip= link fills in its stops; otherwise start with an example trip */
+const shared = decodeTrip(new URLSearchParams(location.search).get('trip') || '');
+if (shared) {
+  for (const s of shared) { const row = stopRow(s.label), inp = row.querySelector('input'); inp.dataset.lat = s.lat; inp.dataset.lng = s.lng; $('#stopList').append(row); }
+  setStatus(`Shared trip with ${plural(shared.length, 'stop')} loaded. Check your truck profile, then plan.`);
+} else $('#stopList').append(stopRow('Newark, NJ'), stopRow('Hunts Point, Bronx, NY'));
+relabel();
+$('#addStop').addEventListener('click', addStop);
+$('#swap').addEventListener('click', reverseStops);
+$('#myLoc').addEventListener('click', useMyLocation);
+$('#hereKey').value = hereKey;
+$('#hereKey').addEventListener('change', e => { hereKey = e.target.value.trim(); store.set('cw.hereKey', hereKey); });
+$('#orsKey').value = orsKey;
+$('#orsKey').addEventListener('change', e => { orsKey = e.target.value.trim(); store.set('cw.orsKey', orsKey); });
+$('#tripForm').addEventListener('submit', plan);
+$('#avoidBtn').addEventListener('click', routeAround);
+$('#driveReroute').checked = store.get('cw.driveReroute', true);
+$('#driveReroute').addEventListener('change', e => store.set('cw.driveReroute', e.target.checked));
+$('#simBtn').addEventListener('click', startSim);
+$('#gpsBtn').addEventListener('click', startGPS);
+$('#stopBtn').addEventListener('click', stopDrive);
+$('#dbStop').addEventListener('click', stopDrive);
+$('#gpxBtn').addEventListener('click', exportGPX);
+$('#copyBtn').addEventListener('click', copySummary);
+$('#linkBtn').addEventListener('click', copyLink);
+$('#areaBtn').addEventListener('click', scanView);
+$('#showOk').addEventListener('change', render);
+const focusMap = (lat, lng, html) => { map.setView([lat, lng], 17); L.popup().setLatLng([lat, lng]).setContent(html).openOn(map); if (state.drive) state.drive.follow = false; };
+$('#hazList').addEventListener('click', e => { const b = e.target.closest('button[data-i]'); if (!b) return; const h = state.hazards[+b.dataset.i]; focusMap(h.lat, h.lng, hazPopup(h)); });
+$('#fedList').addEventListener('click', e => { const b = e.target.closest('button[data-f]'); if (!b) return; const r = state.fed[+b.dataset.f]; focusMap(r.lat, r.lng, fedPopup(r)); });
+$('#planList').addEventListener('click', e => {
+  const b = e.target.closest('button.pick'); if (!b) return;
+  const p = state.hosStops[+b.dataset.s][+b.dataset.p];
+  focusMap(p.lat, p.lng, `<b>${esc(p.tags.name || p.kind)}</b><br>${esc(p.kind)} · mile ${esc(miles(p.along))}${p.tags.opening_hours ? '<br>Hours: ' + esc(p.tags.opening_hours) : ''}`);
+});
+$('#weighList').addEventListener('click', e => { const b = e.target.closest('button[data-w]'); if (!b) return; const w = state.weigh[+b.dataset.w]; focusMap(w.lat, w.lng, `<b>${esc(w.name)}</b><br>Weigh station · mile ${esc(miles(w.along))}`); });
+$('#steps').addEventListener('click', e => { const li = e.target.closest('li[data-i]'); if (!li) return; const s = state.route.steps[+li.dataset.i]; if (s.loc) map.setView(s.loc, 16); });
+map.on('dragstart', () => { if (state.drive) state.drive.follow = false; });
+dataStatus();
+
+if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+
+// exposed for quick checks in the browser console
+/* ---------- find along the route ---------- */
+async function findAlong(cat) {
+  if (!state.route) return;
+  const from = state.drive?.lastAlong || 0, label = CATEGORIES[cat].label;
+  document.querySelectorAll('#findCard .chip').forEach(c => c.setAttribute('aria-pressed', String(c.dataset.cat === cat)));
+  $('#findStatus').textContent = `Looking for ${label.toLowerCase()} ${from ? 'on the road ahead' : 'along the route'}…`;
+  $('#findList').replaceChildren();
+  try {
+    const list = await searchAlong(state.route, cat, { fromAlong: from, offline: offlineAlong });
+    if ($('#findCard .chip[aria-pressed="true"]')?.dataset.cat !== cat) return;    // another search started meanwhile
+    renderFound(list, label, from);
+  } catch (err) {
+    $('#findStatus').textContent = `Couldn't search right now (${err.message}). Try again in a minute.`;
+  }
+}
+function renderFound(list, label, from) {
+  layers.find.clearLayers();
+  $('#findStatus').textContent = list.length ? `${plural(list.length, 'place')} near the route${from ? ' ahead' : ''}, in the order you'll reach them.`
+    : `No ${label.toLowerCase()} found near the route in the next 150 miles.`;
+  $('#findList').replaceChildren(...list.map(p => {
+    const li = document.createElement('li');
+    const inMi = Math.max(0, p.along - from);
+    li.innerHTML = `<div><b>${esc(p.name)}</b><span>${esc(p.kind)} · in ${miles(inMi)} mi · ${p.off < 160 ? 'on the route' : miles(p.off) + ' mi off the route'}</span></div><div class="acts"><button type="button" class="show">Show</button><button type="button" class="add">Add stop</button></div>`;
+    const mk = L.marker([p.lat, p.lng], { icon: poiIcon, title: p.name }).bindPopup(`<b>${esc(p.name)}</b><br>${esc(p.kind)} · in ${miles(inMi)} mi`).addTo(layers.find);
+    li.querySelector('.show').addEventListener('click', () => { document.body.classList.remove('finding'); map.setView([p.lat, p.lng], 15); mk.openPopup(); });
+    li.querySelector('.add').addEventListener('click', () => addStopAt(p));
+    return li;
+  }));
+}
+/** Add a found place as the next stop: while driving, replan from here; otherwise put it before the destination */
+function addStopAt(p) {
+  const stop = { lat: p.lat, lng: p.lng, label: p.name };
+  document.body.classList.remove('finding'); $('#dbFind').setAttribute('aria-expanded', 'false');
+  layers.find.clearLayers(); $('#findList').replaceChildren(); $('#findStatus').textContent = '';
+  if (state.drive?.lastP) { driveReroute(state.drive.lastP, { title: 'Adding a stop', doing: `${p.name}. Planning the route…`, speak: '', insert: stop }); return; }
+  const rows = document.querySelectorAll('#stopList .stop-row');
+  const row = stopRow(p.name), inp = row.querySelector('input');
+  inp.dataset.lat = p.lat; inp.dataset.lng = p.lng;
+  rows[rows.length - 1].before(row); relabel(); updateStars();
+  plan();
+}
+document.querySelectorAll('#findCard .chip').forEach(c => c.addEventListener('click', () => findAlong(c.dataset.cat)));
+$('#dbFind').addEventListener('click', () => {
+  const open = document.body.classList.toggle('finding');
+  $('#dbFind').setAttribute('aria-expanded', String(open));
+  if (open && matchMedia('(min-width: 801px)').matches) $('#findCard').scrollIntoView({ block: 'nearest' });
+});
+
+/* ---------- say the destination ---------- */
+const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+if (Speech) {
+  $('#voiceBtn').hidden = false;
+  $('#voiceBtn').addEventListener('click', () => {
+    const r = new Speech();
+    r.lang = 'en-US'; r.interimResults = false; r.maxAlternatives = 1;
+    r.onresult = e => {
+      const text = e.results[0][0].transcript.trim(), inp = [...document.querySelectorAll('#stopList input')].at(-1);
+      inp.focus(); inp.value = text; inp.dispatchEvent(new Event('input'));
+      setStatus(`Heard “${text}”. Pick the right place from the list.`);
+    };
+    r.onerror = e => setStatus(e.error === 'not-allowed' ? 'Microphone access was refused. Allow it for this site to say the destination.' : "Didn't catch that. Tap 🎤 and try again.", 'warn');
+    r.onend = () => $('#voiceBtn').classList.remove('listening');
+    $('#voiceBtn').classList.add('listening');
+    setStatus('Listening… say the destination.');
+    r.start();
+  });
+}
+renderSavedPlaces();
+
+window.clearway = { state, profile, tripSummary, map, checkClosuresNow: checkClosures };
+onCarStop(() => { stopDrive(); setStatus('Navigation stopped from the car screen.'); });
+$('#offerYes').addEventListener('click', acceptOffer);
+$('#offlineBtn').addEventListener('click', openSaveDialog);
+$('#offlineAck').addEventListener('change', e => { $('#offlineGo').disabled = !e.target.checked; });
+$('#offlineGo').addEventListener('click', saveForOffline);
+$('#offlineClose').addEventListener('click', () => $('#offlineDlg').close());
+$('#savedOpen').addEventListener('click', openSaved);
+$('#savedDelete').addEventListener('click', removeSaved);
+$('#mapPack').value = store.get('cw.mapPack', '');
+$('#tollPref').value = store.get('cw.tollPref', 'allow');
+$('#tollPref').addEventListener('change', e => store.set('cw.tollPref', e.target.value));
+$('#mapPack').addEventListener('change', e => { store.set('cw.mapPack', e.target.value.trim()); packLayer = null; });
+window.addEventListener('offline', () => {
+  if (saved?.map) useOfflineMap(true);
+  if (saved && sameTrip(saved, state.stops)) return setStatus("You're offline. Following your saved trip: directions and warnings keep working, but Clearway can't reroute you or give you alternative routes.", 'warn');
+  setStatus(saved ? "You're offline. Directions and warnings keep working for the planned route, but Clearway can't reroute you or offer other routes." : "You're offline. Directions keep working for the planned route, but Clearway can't reroute you.", 'warn');
+});
+window.addEventListener('online', () => { if (state.offlineMap) useOfflineMap(false); setStatus('Back online.'); });
+loadTrip().then(s => {
+  saved = s || null;
+  renderSaved();
+  if (saved && !navigator.onLine && !shared) openSaved();          // no service at startup: go straight to the saved trip
+});
+$('#offerNo').addEventListener('click', declineOffer);
+$('#closureCheck').checked = store.get('cw.closureCheck', true);
+$('#closureCheck').addEventListener('change', e => store.set('cw.closureCheck', e.target.checked));

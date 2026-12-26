@@ -5,7 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Clearway — truck route planner</title>
 <meta name="description" content="Truck route planner that checks low clearances, weight limits and truck bans along your route, and plans hours-of-service breaks.">
-<meta name="theme-color" content="#0b6e4f">
+<meta name="theme-color" content="#15191d">
+<script>/* pick day or night before the page draws, so it doesn't flash; js/theme.js refines "auto" by the sun */
+try { var t = JSON.parse(localStorage.getItem('cw.theme') || '"auto"'); document.documentElement.dataset.theme =
+  t === 'night' ? 'dark' : t === 'day' ? 'light' : (JSON.parse(localStorage.getItem('cw.lastTheme') || 'null') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')); } catch (e) {}</script>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
@@ -38,7 +41,7 @@
         <div class="row-actions">
           <button id="addStop" class="ghost small" type="button">＋ Add stop</button>
           <button id="swap" class="ghost small" type="button" aria-label="Reverse the trip">⇅ Reverse</button>
-          <button id="myLoc" class="ghost small" type="button">◎ Start from my location</button>
+          <button id="myLoc" class="ghost small" type="button" aria-label="Start from my location">◎ My location</button>
           <button id="voiceBtn" class="ghost small" type="button" hidden>🎤 Say destination</button>
         </div>
         <label class="inline small" for="tollPref">Tolls
@@ -91,10 +94,10 @@
           <button id="stopBtn" class="ghost small" type="button" hidden>■ Stop</button>
         </div>
         <div class="tools">
-          <button id="offlineBtn" class="link" type="button">Save for offline</button>
-          <button id="gpxBtn" class="link" type="button">Download GPX</button>
-          <button id="copyBtn" class="link" type="button">Copy trip summary</button>
-          <button id="linkBtn" class="link" type="button">Copy trip link</button>
+          <button id="offlineBtn" type="button">Save for offline</button>
+          <button id="gpxBtn" type="button">Download GPX</button>
+          <button id="copyBtn" type="button">Copy summary</button>
+          <button id="linkBtn" type="button">Copy link</button>
         </div>
       </div>
 
@@ -112,8 +115,8 @@
 
       <div class="card">
         <h2>Warnings on this route</h2>
-        <p class="hint legend"><span class="sign">13′0″</span> height <span class="sign t-weight">10 T</span> weight <span class="sign t-ban">NO TRUCKS</span> truck ban</p>
         <ol id="hazList" class="haz"></ol>
+        <p class="hint legend"><span class="sign">13′0″</span> height <span class="sign t-weight">10 T</span> weight <span class="sign t-ban">NO TRUCKS</span> truck ban</p>
         <label class="check small"><input id="showOk" type="checkbox"> Also show limits you're within</label>
       </div>
 
@@ -156,6 +159,17 @@
     <section class="card">
       <details>
         <summary>Settings and data</summary>
+        <div class="set-group">
+          <p class="set-title" id="themeTitle">Appearance</p>
+          <div class="seg" role="radiogroup" aria-labelledby="themeTitle">
+            <label><input type="radio" name="theme" value="auto"> ◐ Auto</label>
+            <label><input type="radio" name="theme" value="day"> ☀ Day</label>
+            <label><input type="radio" name="theme" value="night"> ☾ Always dark</label>
+          </div>
+          <p id="themeNote" class="hint"></p>
+        </div>
+        <div class="set-group">
+        <p class="set-title">Routing</p>
         <label>HERE API key (recommended)
           <input id="hereKey" type="password" placeholder="Key from platform.here.com" autocomplete="off">
         </label>
@@ -163,17 +177,24 @@
           <input id="orsKey" type="password" placeholder="Key from openrouteservice.org" autocomplete="off">
         </label>
         <label class="check small"><input id="driveReroute" type="checkbox" checked> While driving, plan a new truck route if I leave the route</label>
-        <p class="small" style="margin:12px 0 4px">Saved places (tap ☆ next to an address to add one)</p>
-        <ul id="savedPlaces" class="places"></ul>
-        <label class="small" for="mapPack">Offline map pack (.pmtiles you host next to the app)</label>
-        <input id="mapPack" type="text" placeholder="data/map/clearway.pmtiles" spellcheck="false">
         <label class="check small"><input id="closureCheck" type="checkbox" checked> Check live road closures (needs a HERE key) and offer the faster way when one reopens</label>
         <label class="check small"><input id="osmCheck" type="checkbox"> With HERE, also check live map data outside your offline states</label>
         <p class="hint">Clearway uses HERE if you've added a key, then OpenRouteService, then plain car routing. Both truck services plan around your height, weight, length and hazmat settings. With a HERE key, address search uses HERE too.</p>
+        </div>
+        <div class="set-group">
+        <p class="set-title">Saved places</p>
+        <p class="hint" style="margin:0 0 6px">Tap ☆ next to an address to add one.</p>
+        <ul id="savedPlaces" class="places"></ul>
+        </div>
+        <div class="set-group">
+        <p class="set-title">Offline</p>
+        <label class="small" for="mapPack">Offline map pack (.pmtiles you host next to the app)</label>
+        <input id="mapPack" type="text" placeholder="data/map/clearway.pmtiles" spellcheck="false">
         <p id="dataStatus" class="hint"></p>
+        </div>
       </details>
-      <p class="hint">Before you roll: check closures on <a href="https://511nj.org" target="_blank" rel="noopener">511nj.org</a> / <a href="https://511ny.org" target="_blank" rel="noopener">511ny.org</a>. Map data can be wrong — posted signs always win.</p>
     </section>
+    <p class="footnote">Before you roll: check closures on <a href="https://511nj.org" target="_blank" rel="noopener">511nj.org</a> / <a href="https://511ny.org" target="_blank" rel="noopener">511ny.org</a>. Map data can be wrong — posted signs always win.</p>
 
   </aside>
 

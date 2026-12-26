@@ -13,6 +13,7 @@ import { dedupe, rankChoices, tagChoices, tollLabel, tollText } from './choices.
 import { arrowSvg, speedAt, mphSign, speedMonitor } from './guidance.js';
 import { isNative, carPayload, sendToCar, carAlert, carEnd, onCarStop, watchPosition } from './carbridge.js';
 import { closuresOnRoute, closureHazard, stillClosed, worthOffering } from './closures.js';
+import { resolveTheme, nextChange, THEME_COLOR } from './theme.js';
 import { OFFLINE_MAX_ZOOM, corridorTiles, estimateBytes, mb, downloadMap, packAvailable, SavedRangeSource, keepStorage, tripSnapshot, saveTrip, loadTrip, deleteTrip, tripName, sameTrip } from './offline.js';
 
 const $ = s => document.querySelector(s);
@@ -1259,3 +1260,25 @@ loadTrip().then(s => {
 $('#offerNo').addEventListener('click', declineOffer);
 $('#closureCheck').checked = store.get('cw.closureCheck', true);
 $('#closureCheck').addEventListener('change', e => store.set('cw.closureCheck', e.target.checked));
+
+/* ---------- day / night look ---------- */
+const darkQuery = window.matchMedia?.('(prefers-color-scheme: dark)');
+function applyTheme() {
+  const pref = store.get('cw.theme', 'auto'), c = map.getCenter(), now = new Date();
+  const theme = resolveTheme(pref, { date: now, lat: c.lat, lng: c.lng, prefersDark: !!darkQuery?.matches });
+  if (document.documentElement.dataset.theme !== theme) document.documentElement.dataset.theme = theme;
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', THEME_COLOR[theme]);
+  store.set('cw.lastTheme', theme);
+  const next = pref === 'auto' && nextChange(now, c.lat, c.lng);
+  $('#themeNote').textContent = pref === 'night' ? 'Dark all the time, day or night.'
+    : pref === 'day' ? 'Light all the time. Auto switches to dark at sunset.'
+    : `Dark from sunset to sunrise where you are${next ? `. Switches to ${next.to === 'dark' ? 'dark' : 'light'} at ${next.at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}.`;
+}
+for (const r of document.querySelectorAll('input[name="theme"]')) {
+  r.checked = r.value === store.get('cw.theme', 'auto');
+  r.addEventListener('change', () => { store.set('cw.theme', r.value); applyTheme(); });
+}
+applyTheme();
+setInterval(applyTheme, 60000);                                     // auto turns dark at sunset, even mid-drive
+map.on('moveend', applyTheme);
+darkQuery?.addEventListener?.('change', applyTheme);

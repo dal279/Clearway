@@ -377,9 +377,17 @@ def run(p, scenario):
             d.evaluate("e => e.open = true")
         page.wait_for_timeout(300)
         page.add_script_tag(path=os.path.join(os.path.dirname(__file__), "vendor", "axe.min.js"))
-        res = page.evaluate("axe.run(document, { runOnly: { type: 'tag', values: ['wcag2a','wcag2aa','wcag21a','wcag21aa'] } })")
-        bad = [f"{v['id']} ({len(v['nodes'])}: {v['nodes'][0]['target']})" for v in res["violations"] if v["impact"] in ("serious", "critical")]
-        check(not bad, "accessibility scan clean" + (": " + "; ".join(bad) if bad else ""))
+        for pref, look in (("night", "dark"), ("day", "light")):           # both looks pass the same contrast rules
+            page.check(f"input[name=theme][value={pref}]", force=True)
+            page.wait_for_function(f"() => document.documentElement.dataset.theme === '{look}'")
+            check(page.evaluate("JSON.parse(localStorage.getItem('cw.theme'))") == pref, f"'{pref}' look is saved")
+            res = page.evaluate("axe.run(document, { runOnly: { type: 'tag', values: ['wcag2a','wcag2aa','wcag21a','wcag21aa'] } })")
+            bad = [f"{v['id']} ({len(v['nodes'])}: {v['nodes'][0]['target']})" for v in res["violations"] if v["impact"] in ("serious", "critical")]
+            check(not bad, f"accessibility scan clean in the {look} look" + (": " + "; ".join(bad) if bad else ""))
+            page.screenshot(path=os.path.join(OUT, f"look-{look}.png"))
+        check("Dark all the time" in page.inner_text("#themeNote") or "Light all the time" in page.inner_text("#themeNote"), "the setting explains itself")
+        page.check("input[name=theme][value=auto]", force=True)
+        check("sunset" in page.inner_text("#themeNote"), "auto says it follows sunset and sunrise")
         page.uncheck("#showOk")
         page.click("#copyBtn")
         page.wait_for_function("() => document.querySelector('#status').textContent.includes('copied')")

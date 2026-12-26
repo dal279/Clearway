@@ -171,6 +171,11 @@ Not there yet, roughly in order of value:
 
 ## Changelog
 
+### 0.9
+- **Day and night looks.** Settings → Appearance: **Auto** (dark from sunset to sunrise where you are, worked out from the sun's position, and it switches by itself mid-drive), **Day** (always light) or **Always dark**. The map darkens too in the dark look. The choice is saved and applied before the page draws, so there's no white flash at night.
+- **Cleaner layout.** Quieter header and cards, compact pill buttons for trip actions, a two-column action grid, tidy tool buttons instead of underlined links, grouped settings (Appearance, Routing, Saved places, Offline), and themed map controls and popups. Road-sign markers keep their real-world colors in both looks.
+- Tests: both looks pass the WCAG 2.1 AA accessibility scan; sunrise/sunset is checked against almanac times (including polar night and midnight sun).
+
 ### 0.8
 - **A route the truck can't use is never shown.** Clearway used to draw a blocked route in red when it found nothing better, and let you drive it after a second press. Now, if every way it finds passes a spot the truck can't fit under, is over the weight limit for, or isn't allowed on, no route is drawn or offered: the map marks the blocking spots and says what to try (a HERE key, other stops).
 - **The free router now goes around blocked spots too.** It can't be told to avoid a place, so Clearway routes it through a point beside each blocked spot (1.5, 4 or 10 km off, on either side), on real roads, as one route with no extra stop. A detour that just goes out and back, or doubles the trip, is rejected.

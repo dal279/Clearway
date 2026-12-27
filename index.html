@@ -85,6 +85,7 @@ try { var t = JSON.parse(localStorage.getItem('cw.theme') || '"auto"'); document
         </div>
         <p class="eta">Arrive <b id="sumEta">—</b> <span id="sumEtaNote"></span></p>
         <p id="rerouteNote" class="engine" hidden></p>
+        <div id="stopNotes" class="engine stopnotes" hidden></div>
         <p id="engineNote" class="engine"></p>
         <p id="dataNote" class="hint"></p>
         <div class="actions">
@@ -120,6 +121,21 @@ try { var t = JSON.parse(localStorage.getItem('cw.theme') || '"auto"'); document
         <label class="check small"><input id="showOk" type="checkbox"> Also show limits you're within</label>
       </div>
 
+      <div class="card" id="notesCard" hidden>
+        <details id="notesBox">
+          <summary id="notesSum">Grades, curves and railroad crossings</summary>
+          <ol id="notesList" class="haz notes"></ol>
+          <p class="hint">Grades and crossings come from OpenStreetMap, curves from the shape of the road. Clearway says them out loud as you get close.</p>
+        </details>
+      </div>
+
+      <div class="card" id="wxCard" hidden>
+        <h2>Weather along the route</h2>
+        <p id="wxStatus" class="muted"></p>
+        <ol id="wxList" class="haz wx"></ol>
+        <p class="hint">Forecast for the hour you reach each stretch (Open-Meteo), plus National Weather Service alerts. High winds hit empty and light trailers hardest.</p>
+      </div>
+
       <div class="card" id="fedCard" hidden>
         <h2>Also check: federal bridge records</h2>
         <p class="hint">Low, narrow, weight-posted and closed bridges from the National Bridge Inventory, plus FRA rail bridges, within 40 m of your route. A record can be a bridge you drive over rather than under, so tap one to read its details.</p>
@@ -130,6 +146,23 @@ try { var t = JSON.parse(localStorage.getItem('cw.theme') || '"auto"'); document
         <h2>Weigh stations on this route</h2>
         <ol id="weighList" class="haz"></ol>
         <p class="hint">From your offline map data. Open or closed status isn't known, so watch the signs.</p>
+      </div>
+
+      <div class="card" id="fuelCard">
+        <h2>Fuel plan</h2>
+        <p id="fuelSummary" class="plan-sum"></p>
+        <ol id="fuelList" class="plan fuel"></ol>
+        <details>
+          <summary>Tank, mileage and diesel price</summary>
+          <div class="grid">
+            <label>Tank size (gal, all tanks) <input id="f-tankGal" type="number" min="20" max="400" step="10" inputmode="numeric"></label>
+            <label>Miles per gallon <input id="f-mpg" type="number" min="2" max="20" step="0.1" inputmode="decimal"></label>
+            <label>Fuel now (%) <input id="f-fuelPct" type="number" min="0" max="100" step="5" inputmode="numeric"></label>
+            <label>Keep in reserve (%) <input id="f-reservePct" type="number" min="0" max="60" step="5" inputmode="numeric"></label>
+            <label class="wide">Diesel price ($/gal) <input id="f-dieselPrice" type="number" min="0" max="15" step="0.01" inputmode="decimal"></label>
+          </div>
+          <p class="hint">Saved in this browser. Each fill-up is the last point before you'd drop to your reserve; "Find diesel" looks in the 150 miles before it.</p>
+        </details>
       </div>
 
       <div class="card" id="planCard">
@@ -167,6 +200,12 @@ try { var t = JSON.parse(localStorage.getItem('cw.theme') || '"auto"'); document
             <label><input type="radio" name="theme" value="night"> ☾ Always dark</label>
           </div>
           <p id="themeNote" class="hint"></p>
+        </div>
+        <div class="set-group">
+          <p class="set-title">Voice and alerts</p>
+          <label class="check small"><input id="speakTurns" type="checkbox" checked> Speak turn directions (2 miles, ½ mile and at the turn on highways)</label>
+          <label class="check small"><input id="roadNotes" type="checkbox" checked> Warn about steep grades, sharp curves and railroad crossings</label>
+          <label class="check small"><input id="wxCheck" type="checkbox" checked> Check the weather along the route (wind, snow, ice, fog)</label>
         </div>
         <div class="set-group">
         <p class="set-title">Routing</p>

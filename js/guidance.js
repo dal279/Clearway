@@ -103,3 +103,21 @@ export function speedMonitor({ overMph = 5, holdMs = 5000, quietMs = 120000 } = 
     }
   };
 }
+
+/** When to speak a turn: on fast roads at 2 mi, ½ mi and just before it; on slow roads at ¼ mi and just before.
+ *  Returns the stage ({ key, lead }) the driver is in at this distance, or null when it's too far to mention. */
+export function turnStage(distM, speedMps) {
+  const fast = (speedMps ?? 0) >= 20;                               // about 45 mph and up
+  const stages = fast ? [[3300, 'In 2 miles,'], [900, 'In half a mile,'], [260, '']] : [[420, 'In a quarter mile,'], [80, '']];
+  for (let i = stages.length - 1; i >= 0; i--) if (distM <= stages[i][0]) return { key: (fast ? 'f' : 's') + i, lead: stages[i][1], last: i === stages.length - 1 };
+  return null;
+}
+
+/** Instruction text as it should sound: "I-95" → "I 95", "N" → "North", "St" → "Street" */
+export function spokenText(t) {
+  return String(t || '')
+    .replace(/\b(I|US|SR|CR|NJ|NY|PA|CA)-(\d+)/g, (m, a, n) => `${a === 'US' ? 'U S' : a === 'I' ? 'I' : a} ${n}`)
+    .replace(/\b([NSEW])\b(?=[^a-z]|$)/g, m => ({ N: 'North', S: 'South', E: 'East', W: 'West' })[m])
+    .replace(/\bSt\b/g, 'Street').replace(/\bAve\b/g, 'Avenue').replace(/\bRd\b/g, 'Road').replace(/\bHwy\b/g, 'Highway').replace(/\bTpke\b/g, 'Turnpike')
+    .replace(/\((.*?)\)/g, '$1');
+}

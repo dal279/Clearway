@@ -4,7 +4,7 @@ Needs:  pip install playwright && playwright install chromium   and Leaflet 1.9.
         (npm pack leaflet@1.9.4 && tar xzf leaflet-1.9.4.tgz -C tests/e2e/vendor)
 Run:    python3 tests/e2e/e2e.py            (screenshots go to tests/e2e/out/)
 """
-import functools, http.server, json, math, os, re, shutil, socketserver, sys, tempfile, threading, urllib.parse
+import datetime, functools, http.server, json, math, os, re, shutil, socketserver, sys, tempfile, threading, urllib.parse
 from playwright.sync_api import sync_playwright
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -196,7 +196,7 @@ class Mock:
             if self.scenario == "overpass-down":
                 return js({"remark": "bad"}, 400)
             pts = self.last_route
-            if self.scenario in ("offroute", "closure", "offline", "tolls", "car") and '"amenity"="fuel"' not in data:
+            if self.scenario in ("offroute", "closure", "offline", "tolls", "car", "places") and '"amenity"="fuel"' not in data:
                 return js({"elements": []})
             if self.scenario.startswith("reroute") and '"amenity"="fuel"' not in data:
                 return js({"elements": [RR_BRIDGE]})
@@ -211,13 +211,30 @@ class Mock:
                 pts = self.full_route
                 return js({"elements": [way_on(pts, 60, 501, {"highway": "primary", "maxheight": "13'8\"", "name": "Old Rail Underpass"}),
                                         way_on(pts, 205, 502, {"highway": "secondary", "hgv": "destination", "name": "Bay Parkway"}),
-                                        way_on(pts, 140, 503, {"highway": "primary", "maxweight": "40", "bridge": "yes"})]})
+                                        way_on(pts, 140, 503, {"highway": "primary", "maxweight": "40", "bridge": "yes"}),
+                                        {"type": "way", "id": 504, "tags": {"highway": "primary", "incline": "7%", "name": "Watchung Grade"},
+                                         "geometry": [{"lat": a, "lon": b} for a, b in pts[110:124]]},
+                                        {"type": "node", "id": 505, "lat": pts[330][0], "lon": pts[330][1], "tags": {"railway": "level_crossing"}}]})
             if self.scenario == "no-route":                                   # every way the free router finds crosses a no-trucks road
                 pts = self.last_route
                 return js({"elements": [way_on(pts, len(pts) // 2, 901, {"highway": "secondary", "hgv": "no", "name": "Ferry Street"})]})
             # long scenario: the uncovered stretch has a truck ban at about -80.0
             i = min(range(len(pts)), key=lambda j: abs(pts[j][1] - -80.0))
             return js({"elements": [way_on(pts, i, 601, {"highway": "primary", "maxweight": "37", "name": "Ridge Parkway"})]})
+        if host == "api.open-meteo.com":                                   # windy in the short scenario, calm elsewhere
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+            n = len(q["latitude"][0].split(","))
+            t0 = datetime.datetime.now(datetime.timezone.utc).replace(minute=0, second=0, microsecond=0) - datetime.timedelta(hours=2)
+            times = [(t0 + datetime.timedelta(hours=h)).strftime("%Y-%m-%dT%H:%M") for h in range(170)]
+            gust = 48 if self.scenario == "short" else 12
+            one = {"hourly": {"time": times, "wind_gusts_10m": [gust] * 170, "wind_speed_10m": [20] * 170, "temperature_2m": [45] * 170,
+                              "precipitation": [0] * 170, "snowfall": [0] * 170, "weather_code": [3] * 170, "visibility": [20000] * 170}}
+            return js([one] * n if n > 1 else one)
+        if host == "api.weather.gov":
+            now = datetime.datetime.now(datetime.timezone.utc)
+            feats = [{"properties": {"id": "nws-1", "event": "High Wind Warning", "headline": "High Wind Warning until tomorrow", "areaDesc": "Middlesex; Union",
+                                     "severity": "Severe", "status": "Actual", "onset": (now - datetime.timedelta(hours=1)).isoformat(), "ends": (now + datetime.timedelta(days=2)).isoformat()}}] if self.scenario == "short" else []
+            return js({"features": feats})
         if host.endswith("hereapi.com") or host == "api.openrouteservice.org":
             return js({"error": "not expected in this test"}, 500)
         return route.continue_()
@@ -291,6 +308,9 @@ def run(p, scenario):
             CarNav: { update: async p => { __car.updates.push(p); }, alert: async a => { __car.alerts.push(a); }, addListener: (ev, fn) => { __car.listeners[ev] = fn; } },
             BackgroundGeolocation: { addWatcher: async (o, cb) => { __car.opts = o; __car.fix = (lat, lng, mph) => cb({ latitude: lat, longitude: lng, accuracy: 8, speed: mph * 0.44704, bearing: 90 }); return 'w1'; },
                                      removeWatcher: async () => { __car.removed = true; } } } };""")
+    page.add_init_script("window.__said = []; try { speechSynthesis.speak = u => __said.push(u.text); } catch (e) {}")
+    if scenario == "places":                                             # a saved customer, as if starred earlier
+        page.add_init_script("if (!localStorage.getItem('cw.places')) localStorage.setItem('cw.places', JSON.stringify([{ label: 'Acme DC', lat: 40.0, lng: -74.0 }]))")
     if scenario in ("reroute-here", "closure", "tolls", "car"):          # a saved HERE key, as if typed into Settings
         page.add_init_script("localStorage.setItem('cw.hereKey', JSON.stringify('test-key'))")
     page.goto(base)
@@ -327,6 +347,22 @@ def run(p, scenario):
         page.locator("#stopList input").nth(1).fill("40.0, -74.5")
     elif scenario == "no-route":
         frm.fill("40.0, -75.0"); to.fill("40.0, -74.0")
+    elif scenario == "places":
+        page.locator("details:has(#savedPlaces) > summary").click()
+        page.click("#savedPlaces .edit")
+        page.fill("#savedPlaces textarea", "Gate 3 after 6 PM. Check in at the guard shack.")
+        page.click("#savedPlaces .save")
+        check(page.evaluate("JSON.parse(localStorage.getItem('cw.places'))[0].note").startswith("Gate 3"), "notes are saved with the place")
+        page.click("#savedPlaces .edit"); page.click("#savedPlaces .pin")
+        check("Tap the truck entrance" in page.inner_text("#banner"), "asks to tap the truck entrance on the map")
+        page.wait_for_timeout(400)
+        box = page.locator("#map").bounding_box()
+        page.mouse.click(box["x"] + box["width"] / 2 + 60, box["y"] + box["height"] / 2 - 40)
+        ent = page.evaluate("JSON.parse(localStorage.getItem('cw.places'))[0].entrance")
+        print("  entrance:", ent)
+        check(ent and abs(ent["lat"] - 40.0) < 0.01 and ent["lng"] > -74.0, "tapping the map saves the truck entrance")
+        check("truck entrance" in page.inner_text("#savedPlaces"), "the place shows it has a truck entrance")
+        frm.fill("40.0, -75.0"); to.fill("40.0, -74.0")
     elif scenario.startswith("reroute"):
         if scenario == "reroute-here":
             page.locator("details:has(#osmCheck)").evaluate("e => e.open = true")
@@ -358,8 +394,51 @@ def run(p, scenario):
     status = page.inner_text("#status")
     print("  status:", status)
     haz = page.inner_text("#hazList")
+    # every planned route gets a weather check and a fuel plan
+    if scenario not in ("overpass-down",):
+        page.wait_for_function("() => !document.querySelector('#wxStatus').textContent.startsWith('Checking')", timeout=15000)
+        wx = page.inner_text("#wxCard")
+        if scenario == "short":
+            check("Gusts to 48 mph: risky with a light or empty trailer" in wx and "High Wind Warning" in wx, "windy forecast and the weather service's wind warning are listed")
+            check(page.locator("#wxList li.lvl-strike").count() >= 2, "both count as serious")
+        else:
+            check("No strong wind, snow, ice, storms or fog expected" in wx, "calm weather says so")
+        check(any("api.open-meteo.com" in u and "wind_gusts_10m" in u for u in mock.calls), "forecast asked for wind gusts along the route")
+    check("gallons of diesel" in page.inner_text("#fuelSummary"), "fuel plan shows how much diesel the trip burns")
+
+    if scenario == "places":
+        last = page.evaluate("clearway.state.stops.at(-1)")
+        check(last.get("entrance") and abs(last["lng"] - -74.0) > 1e-4 and last["label"] == "Acme DC", "the trip ends at the saved truck entrance (shown by its saved name), not the address")
+        end = page.evaluate("clearway.state.route.coords.at(-1)")
+        check(abs(end[0] - last["lat"]) < 1e-4 and abs(end[1] - last["lng"]) < 1e-4, "the route line ends at the entrance")
+        check(page.is_visible("#stopNotes") and "Gate 3 after 6 PM" in page.inner_text("#stopNotes") and "truck entrance" in page.inner_text("#stopNotes"), "the stop's notes and entrance show with the route")
+        check("No fill-up needed" in page.inner_text("#fuelSummary"), "a short trip on a full tank needs no fuel")
+        page.locator("#fuelCard details > summary").click()
+        page.fill("#f-fuelPct", "20")
+        page.wait_for_function("() => document.querySelector('#fuelList').textContent.includes('Fuel before you leave')")
+        check(page.evaluate("JSON.parse(localStorage.getItem('cw.fuel')).fuelPct") == 20, "fuel settings are saved")
+        page.click("#fuelList button[data-fuel]")
+        try: page.wait_for_function("() => /in the first 10 miles/.test(document.querySelector('#findStatus').textContent)", timeout=10000)
+        except Exception: print("  find status:", page.inner_text("#findStatus")); raise
+        check(page.locator("#findList li").count() >= 1, "Find diesel lists stations before the fill-up point")
+        near = page.evaluate("(() => { const R = clearway.state.route, a = R.distance - 1500, i = R.cum.findIndex(c => c > a), f = (a - R.cum[i - 1]) / (R.cum[i] - R.cum[i - 1]); return [0, 1].map(k => R.coords[i - 1][k] + (R.coords[i][k] - R.coords[i - 1][k]) * f); })()")
+        ctx.set_geolocation({"latitude": near[0], "longitude": near[1]})
+        page.click("#gpsBtn")
+        page.wait_for_function("() => document.querySelector('#banner').textContent.includes('Gate 3')", timeout=10000)
+        check(True, "approaching the stop shows its notes on the drive banner")
+        close = page.evaluate("(() => { const R = clearway.state.route, a = R.distance - 300, i = R.cum.findIndex(c => c > a), f = (a - R.cum[i - 1]) / (R.cum[i] - R.cum[i - 1]); return [0, 1].map(k => R.coords[i - 1][k] + (R.coords[i][k] - R.coords[i - 1][k]) * f); })()")
+        ctx.set_geolocation({"latitude": close[0], "longitude": close[1]})
+        try: page.wait_for_function("() => __said.some(t => /^In a quarter mile, arrive/.test(t))", timeout=10000)
+        except Exception: print("  said:", page.evaluate("__said"), "banner:", page.inner_text("#banner"), "steps:", page.evaluate("clearway.state.route.steps.map(s => [s.man, Math.round(s.along), s.text])"), "dist:", page.evaluate("clearway.state.route.distance"), "last:", page.evaluate("clearway.state.drive && clearway.state.drive.lastAlong")); raise
+        check(True, "the turn is spoken a quarter mile ahead")
+        page.click("#stopBtn")
 
     if scenario == "short":
+        notes = page.inner_text("#notesCard")
+        check("1 steep grade" in notes and "1 railroad crossing" in notes, "the grade and the railroad crossing are listed")
+        page.locator("#notesBox > summary").click()
+        check("7% upgrade" in page.inner_text("#notesList") and "Watchung Grade" in page.inner_text("#notesList"), "the grade reads uphill, with its name")
+        check(page.locator(".leaflet-marker-pane .note-ico").count() >= 2, "grade and crossing are marked on the map")
         osrm_url = next(u for u in mock.calls if "project-osrm" in u)
         check(osrm_url.count(";") == 2, "OSRM asked for a 3-stop route")
         check("Inside your buffer" in haz and "Local deliveries only" in haz, "tight-height and local-deliveries warnings listed")
@@ -385,6 +464,7 @@ def run(p, scenario):
             bad = [f"{v['id']} ({len(v['nodes'])}: {v['nodes'][0]['target']})" for v in res["violations"] if v["impact"] in ("serious", "critical")]
             check(not bad, f"accessibility scan clean in the {look} look" + (": " + "; ".join(bad) if bad else ""))
             page.screenshot(path=os.path.join(OUT, f"look-{look}.png"))
+            page.locator("#results").screenshot(path=os.path.join(OUT, f"results-{look}.png"))
         check("Dark all the time" in page.inner_text("#themeNote") or "Light all the time" in page.inner_text("#themeNote"), "the setting explains itself")
         page.check("input[name=theme][value=auto]", force=True)
         check("sunset" in page.inner_text("#themeNote"), "auto says it follows sunset and sunrise")
@@ -403,6 +483,8 @@ def run(p, scenario):
         check(page.locator("#stopBtn").is_visible(), "simulation runs with a Stop button")
         page.wait_for_function("() => document.querySelector('#banner').className === 'alert'", timeout=20000)
         check("clearance" in page.inner_text("#banner"), "drive banner warns about the low clearance ahead")
+        page.wait_for_function("() => __said.some(t => t.startsWith('Steep grade in one mile. 7 percent uphill'))", timeout=30000)
+        check(True, "the steep grade is announced a mile ahead")
         page.click("#stopBtn")
         page.screenshot(path=os.path.join(OUT, "short-desktop.png"))
         # a copied trip link opens with the same stops
@@ -676,7 +758,7 @@ def run(p, scenario):
         check("Avoided" in page.inner_text(".leaflet-popup-content"), "the avoided bridge explains itself")
         page.screenshot(path=os.path.join(OUT, scenario + ".png"))
         check(page.locator("#autoReroute").count() == 0, "avoiding roads the truck can't use can't be switched off")
-    else:
+    elif scenario == "overpass-down":
         check("Live map check didn't finish" in page.inner_text("#dataNote"), "a failed map server is explained, not fatal")
         check("may be incomplete" in haz, "warnings list says it may be incomplete")
         check("err" in page.get_attribute("#status", "class") and "didn't finish" in status and "No height" not in status, "status says the check didn't finish instead of 'nothing found'")
@@ -689,7 +771,7 @@ def run(p, scenario):
 if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)
     with sync_playwright() as p:
-        for s in (sys.argv[1:] or ["short", "long", "overpass-down", "reroute-free", "reroute-via", "no-route", "reroute-here", "offroute", "closure", "offline", "tolls", "car"]):
+        for s in (sys.argv[1:] or ["short", "long", "overpass-down", "reroute-free", "reroute-via", "no-route", "places", "reroute-here", "offroute", "closure", "offline", "tolls", "car"]):
             run(p, s)
     print(f"\n{'ALL PASSED' if not fails else str(len(fails)) + ' FAILED'}")
     sys.exit(1 if fails else 0)

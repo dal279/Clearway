@@ -131,6 +131,13 @@ label.inline select{flex:1;margin:0;min-height:44px;padding:6px 10px}
 .legend{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin:0 0 6px;font-size:12px}
 .legend .sign{font-size:12px;box-shadow:none;padding:0 5px}
 
+/* grades, curves, railroad crossings */
+.note-ico{display:inline-grid;place-items:center;flex:none;width:26px;height:26px;border-radius:50%;background:#fff;color:#111;border:2px solid #111;font:700 15px/1 Barlow,sans-serif;box-shadow:0 1px 3px #0006}
+.note-ico.n-wx{background:#e8f1ff;border-color:#1f62d6}
+.note-ico.n-grade{background:#ffcc00} .note-ico.n-rail{background:#fff;border-radius:4px;transform:rotate(0)} .note-ico.n-curve{background:#ffcc00;border-radius:4px}
+#banner .note-ico{width:36px;height:36px;font-size:20px}
+.notes li button{grid-template-columns:28px minmax(0,1fr)}
+
 /* hours-of-service plan */
 .plan-sum{margin:0 0 10px;font-size:15px}
 .plan{list-style:none;margin:0 0 6px;padding:0 0 0 12px;border-left:3px solid #7c5cff}
@@ -200,6 +207,7 @@ label.inline select{flex:1;margin:0;min-height:44px;padding:6px 10px}
 .floating{position:absolute;top:12px;right:12px;z-index:500;min-height:44px;padding:6px 14px;border-radius:12px;border:0;background:var(--surface);color:var(--ink);font-weight:600;cursor:pointer;box-shadow:var(--pop-shadow)}
 #banner{position:absolute;left:12px;right:12px;bottom:16px;z-index:600;padding:12px 16px;border-radius:14px;background:var(--green);color:#fff;font-size:18px;font-weight:600;box-shadow:var(--pop-shadow)}
 #banner.alert{background:#d63a3f} #banner.warn{background:#7a4b00}
+#banner .exitsign{display:inline-block;margin:0 8px 2px 0;padding:0 6px;border:2px solid #fff;border-radius:4px;background:#00703c;color:#fff;font:700 14px/1.3 "Barlow Condensed",sans-serif;letter-spacing:.4px;vertical-align:middle}
 #banner small{display:block;font-size:14px;font-weight:500;opacity:.92}
 #banner .turn{display:flex;align-items:center;gap:12px} #banner .turn .arrow{flex:none;width:40px;height:40px}
 #offer{position:absolute;left:62px;right:12px;top:12px;z-index:650;padding:14px 16px;border-radius:14px;background:#123a63;color:#fff;box-shadow:var(--pop-shadow)}
@@ -247,3 +255,15 @@ body.driving .leaflet-control-attribution{margin-bottom:76px}
   #panel{border-right:0;overflow:visible;padding:10px}
   body{display:block}
 }
+
+/* saved places: notes and truck entrance */
+.places li.place{display:block;padding:6px 0;border-bottom:1px solid var(--line)}
+.places li.place:last-child{border-bottom:0}
+.place-row{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.place-acts{display:flex;gap:6px}
+.place-edit{padding:8px 0 4px}
+.place-edit textarea{display:block;width:100%;margin-top:4px;padding:10px 12px;font:inherit;font-size:15px;color:var(--ink);background:var(--field);border:1px solid var(--line-strong);border-radius:10px;resize:vertical}
+.place-btns{display:flex;flex-wrap:wrap;gap:6px}
+.place-btns button{width:auto}
+.stopnotes{border-left:3px solid var(--blue)} .stopnotes p{margin:0} .stopnotes p+p{margin-top:6px}
+#banner #pinCancel{margin-top:8px;min-height:44px;background:transparent;color:#fff;border-color:#fff}

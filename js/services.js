@@ -1,3 +1,4 @@
+import { NOTE_SELECTORS } from './roadnotes.js';
 /* Network services: address search, routing (HERE truck → OpenRouteService truck → OSRM car) and Overpass.
    Every function takes what it needs as arguments; nothing here touches the page. */
 import { sleep } from './units.js';
@@ -298,15 +299,30 @@ export async function routeOSRMAll(stops, alternatives = true) {
   if (j.code !== 'Ok') throw new Error('Routing failed: ' + (j.message || j.code || r.status));
   return j.routes.map((rt, i) => {
     const coords = rt.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
-    const steps = rt.legs.flatMap(l => l.steps).map(s => ({ text: osrmText(s), dist: s.distance, dur: s.duration, loc: [s.maneuver.location[1], s.maneuver.location[0]], man: manOSRM(s.maneuver), road: (s.ref || '').split(';')[0] || s.name || '' }));
+    const steps = rt.legs.flatMap(l => l.steps).map(s => ({ text: osrmText(s), dist: s.distance, dur: s.duration, loc: [s.maneuver.location[1], s.maneuver.location[0]], man: manOSRM(s.maneuver), road: (s.ref || '').split(';')[0] || s.name || '', ...signOf(s) }));
     if (steps.at(-1)?.man === 'arrive') steps.at(-1).text = 'Arrive at your destination';
     return { engine: 'osrm', coords, steps, duration: rt.duration, alt: i, legLocs: rt.legs.map(l => l.steps.at(-1).maneuver.location),
              ferry: rt.legs.some(l => l.steps.some(s => s.mode === 'ferry' || s.mode === 'train')) };
   });
 }
+/** Exit number and sign text of an OSRM step: exits "9A;9B", destinations "I 95 South: Trenton, New Brunswick" */
+export function signOf(s) {
+  const exit = (s.exits || '').split(';')[0].trim() || null;
+  const d = (s.destinations || '').trim(), colon = d.indexOf(':');
+  const toward = (colon >= 0 ? d.slice(colon + 1) : d).split(',').map(x => x.trim()).filter(Boolean).slice(0, 2).join(', ') || null;
+  const signRef = colon >= 0 ? d.slice(0, colon).split(',')[0].trim().replace(/^(I|US|[A-Z]{2}) (\d)/, '$1-$2') : null;
+  return { exit, toward, signRef };
+}
 export function osrmText(s) {
   const m = s.maneuver, ref = (s.ref || '').split(';')[0].replace(/^(I|US|[A-Z]{2}) (\d)/, '$1-$2');
   const road = ref && s.name && !s.name.includes(ref) ? `${ref} (${s.name})` : ref || s.name || '';
+  const { exit, toward, signRef } = signOf(s);
+  const where = m.modifier && /left|right/.test(m.modifier) ? ` on the ${m.modifier.includes('left') ? 'left' : 'right'}` : '';
+  if (m.type === 'off ramp' && (exit || toward)) return `Take ${exit ? 'exit ' + exit : 'the exit'}${where}${toward ? ' toward ' + toward : ''}`;
+  if ((m.type === 'on ramp' || m.type === 'fork') && (signRef || toward)) {
+    const verb = m.type === 'fork' ? `Keep ${m.modifier?.includes('left') ? 'left' : 'right'}` : `Take the ramp${where}`;
+    return `${verb}${signRef ? ' onto ' + signRef : ''}${toward ? ' toward ' + toward : ''}`;
+  }
   const verb = { depart: 'Head out', arrive: 'Arrive at stop', turn: 'Turn', 'new name': 'Continue', merge: 'Merge', 'on ramp': 'Take the ramp', 'off ramp': 'Take the exit', fork: 'Keep', 'end of road': 'Turn', continue: 'Continue', roundabout: 'Enter the roundabout', rotary: 'Enter the rotary' }[m.type] || 'Continue';
   const mod = m.modifier && m.type !== 'depart' && m.type !== 'arrive' ? ' ' + m.modifier : '';
   return verb + mod + (road && m.type !== 'arrive' ? ' onto ' + road : '');
@@ -343,7 +359,7 @@ export const ROUTE_SELECTORS = ['way["maxheight"]', 'way["maxheight:physical"]',
 export async function fetchRestrictions(route, onProgress = () => {}) {
   const pts = simplify(route.coords, 8), found = new Map(), N = 180;
   const chunks = []; for (let i = 0; i < pts.length - 1; i += N) chunks.push(pts.slice(i, i + N + 1));
-  const sel = ROUTE_SELECTORS.map(s => s.replace(/^way/, 'way.w').replace(/^node/, 'node.n')).join(';');
+  const sel = [...ROUTE_SELECTORS, ...NOTE_SELECTORS].map(s => s.replace(/^way/, 'way.w').replace(/^node/, 'node.n')).join(';');
   for (let k = 0; k < chunks.length; k++) {
     onProgress(k + 1, chunks.length);
     const line = chunks[k].map(([la, ln]) => la.toFixed(5) + ',' + ln.toFixed(5)).join(',');

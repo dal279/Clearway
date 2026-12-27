@@ -1,3 +1,7 @@
+import { samePlace, withPlace, updatePlace } from './places.js';
+import { fuelPlan, fuelWindow, FUEL_DEFAULTS } from './fuel.js';
+import { weatherAlong } from './weather.js';
+import { roadNotes, noteText } from './roadnotes.js';
 /* Clearway — the page: map, trip form, warnings, trip plan, drive mode.
    All checking logic lives in the other modules and is covered by tests/; this file wires it to the page. */
 import { IN, MI, FT, esc, ftIn, tons, lbs, miles, hhmm, plural, sleep, truckSpec } from './units.js';
@@ -7,10 +11,10 @@ import { geocode, suggest, reverseGeocode, encodeTrip, decodeTrip, routeHERE, ro
 import { fedData, fedAlongRoute, fedConcern, fedLabel, fedSignCls, fedPopup, FED_KIND, CONCERN, SEVERE, fedCategory } from './federal.js';
 import { osmData, osmAlongRoute, offlineStops, offlineAlong, weighAlongRoute, toElement } from './osmdata.js';
 import { CATEGORIES, searchAlong } from './along.js';
-import { timeline, driveSeconds, secsAt, planHOS, findStops, STOP_LABEL } from './hos.js';
+import { timeline, driveSeconds, secsAt, planHOS, findStops, STOP_LABEL , clockAt } from './hos.js';
 import { passableRoute, offRouteMonitor, stopsAhead, roadProblems, blockers, detourPoints, avoidsAll, doublesBack } from './reroute.js';
 import { dedupe, rankChoices, tagChoices, tollLabel, tollText } from './choices.js';
-import { arrowSvg, speedAt, mphSign, speedMonitor } from './guidance.js';
+import { arrowSvg, speedAt, mphSign, speedMonitor , turnStage, spokenText } from './guidance.js';
 import { isNative, carPayload, sendToCar, carAlert, carEnd, onCarStop, watchPosition } from './carbridge.js';
 import { closuresOnRoute, closureHazard, stillClosed, worthOffering } from './closures.js';
 import { resolveTheme, nextChange, THEME_COLOR } from './theme.js';
@@ -40,7 +44,7 @@ const fmtTime = d => d.toLocaleString('en-US', { weekday: 'short', hour: 'numeri
 /* ---------- map ---------- */
 const map = L.map('map').setView([40.73, -74.1], 10);
 const osmLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap contributors' }).addTo(map);
-const layers = { find: L.layerGroup().addTo(map), alts: L.layerGroup().addTo(map), route: L.layerGroup().addTo(map), haz: L.layerGroup().addTo(map), plan: L.layerGroup().addTo(map), area: L.layerGroup().addTo(map), me: L.layerGroup().addTo(map) };
+const layers = { fuel: L.layerGroup().addTo(map), wx: L.layerGroup().addTo(map), notes: L.layerGroup().addTo(map), find: L.layerGroup().addTo(map), alts: L.layerGroup().addTo(map), route: L.layerGroup().addTo(map), haz: L.layerGroup().addTo(map), plan: L.layerGroup().addTo(map), area: L.layerGroup().addTo(map), me: L.layerGroup().addTo(map) };
 const signIcon = (txt, cls) => L.divIcon({ className: 'clr', html: `<span class="sign ${cls}">${esc(txt)}</span>`, iconSize: null, iconAnchor: [24, 12] });
 const dotIcon = (color, label = '') => L.divIcon({ className: 'clr', html: `<span class="dot" style="background:${color}">${esc(label)}</span>`, iconAnchor: [11, 11] });
 const poiIcon = L.divIcon({ className: 'clr', html: '<span class="poi" aria-hidden="true">P</span>', iconAnchor: [12, 12] });
@@ -54,7 +58,6 @@ function remember(places) {
   store.set('cw.recent', [...places.filter(p => p.label && !/^-?\d/.test(p.label)), ...list].slice(0, 10));
 }
 const savedPlaces = () => store.get('cw.places', []);
-const samePlace = (a, b) => Math.abs(a.lat - b.lat) < 2e-4 && Math.abs(a.lng - b.lng) < 2e-4;
 const savedMatches = q => savedPlaces().filter(p => p.label.toLowerCase().includes(q.trim().toLowerCase())).slice(0, 5).map(p => ({ ...p, saved: true }));
 const recentMatches = q => {
   const saved = savedMatches(q);
@@ -87,11 +90,42 @@ function renderSavedPlaces() {
   const list = savedPlaces();
   $('#savedPlaces').replaceChildren(...(list.length ? list.map(p => {
     const li = document.createElement('li');
-    li.innerHTML = `<span>★ ${esc(p.label)}</span>`;
-    const del = document.createElement('button'); del.type = 'button'; del.textContent = '✕'; del.setAttribute('aria-label', `Remove ${p.label}`);
-    del.addEventListener('click', () => { store.set('cw.places', savedPlaces().filter(x => !samePlace(x, p))); renderSavedPlaces(); updateStars(); });
-    li.append(del); return li;
+    li.className = 'place';
+    li.innerHTML = `<div class="place-row"><span>★ ${esc(p.label)}${p.entrance ? ' <span class="tag plain">truck entrance</span>' : ''}${p.note ? ' <span class="tag plain">notes</span>' : ''}</span>
+      <span class="place-acts"><button type="button" class="edit" aria-expanded="false" aria-label="Notes and truck entrance for ${esc(p.label)}">✎</button><button type="button" class="del" aria-label="Remove ${esc(p.label)}">✕</button></span></div>
+      <div class="place-edit" hidden>
+        <label>Notes (gate, dock hours, check-in, where trucks go in)<textarea rows="3" maxlength="500"></textarea></label>
+        <div class="place-btns"><button type="button" class="ghost small pin">${p.entrance ? 'Move truck entrance' : 'Set truck entrance on map'}</button>${p.entrance ? '<button type="button" class="ghost small unpin">Clear entrance</button>' : ''}<button type="button" class="primary small save">Save notes</button></div>
+      </div>`;
+    li.querySelector('textarea').value = p.note || '';
+    const ed = li.querySelector('.place-edit'), editBtn = li.querySelector('.edit');
+    editBtn.addEventListener('click', () => { ed.hidden = !ed.hidden; editBtn.setAttribute('aria-expanded', String(!ed.hidden)); });
+    li.querySelector('.del').addEventListener('click', () => { store.set('cw.places', savedPlaces().filter(x => !samePlace(x, p))); renderSavedPlaces(); updateStars(); });
+    li.querySelector('.save').addEventListener('click', () => {
+      store.set('cw.places', updatePlace(savedPlaces(), p, { note: li.querySelector('textarea').value.trim() }));
+      setStatus(`Saved notes for “${p.label}”.`); renderSavedPlaces();
+    });
+    li.querySelector('.pin').addEventListener('click', () => pickEntrance(p));
+    li.querySelector('.unpin')?.addEventListener('click', () => { store.set('cw.places', updatePlace(savedPlaces(), p, { entrance: null })); renderSavedPlaces(); });
+    return li;
   }) : [Object.assign(document.createElement('li'), { textContent: 'None yet.' })]));
+}
+/** Next tap on the map sets where trucks go in at a saved place */
+function pickEntrance(p) {
+  map.setView([p.lat, p.lng], 17);
+  if (window.innerWidth < 800) $('#mapwrap').scrollIntoView({ behavior: 'smooth' });
+  banner(`Tap the truck entrance for ${esc(p.label)} <small>Clearway will route here instead of the front door. Tap ✕ to cancel.</small> <button type="button" id="pinCancel" class="ghost small">✕ Cancel</button>`, 'warn');
+  const done = () => { map.off('click', onTap); if (!state.drive) banner(''); map.getContainer().style.cursor = ''; };
+  const onTap = e => {
+    done();
+    store.set('cw.places', updatePlace(savedPlaces(), p, { entrance: { lat: +e.latlng.lat.toFixed(6), lng: +e.latlng.lng.toFixed(6) } }));
+    L.marker(e.latlng, { icon: dotIcon('#0a6b4c', 'T'), title: 'Truck entrance' }).bindPopup(`<b>Truck entrance</b><br>${esc(p.label)}`).addTo(layers.route).openPopup();
+    setStatus(`Truck entrance saved for “${p.label}”. Trips there will end at the entrance.`);
+    renderSavedPlaces();
+  };
+  map.getContainer().style.cursor = 'crosshair';
+  map.on('click', onTap);
+  $('#pinCancel')?.addEventListener('click', done);
 }
 
 function attachSuggest(input) {
@@ -190,7 +224,8 @@ async function resolveStops() {
     out.push({ ...g, label: g.label || q });
     if (!hereKey) await sleep(1100);                                // Nominatim allows ~1 request/second
   }
-  return out;
+  const places = savedPlaces();
+  return out.map(s => withPlace(s, places));                         // saved truck entrances and notes
 }
 
 async function plan(e) {
@@ -247,7 +282,7 @@ async function evaluate(r, sp) {
       notes.push(`Live road closures checked for the first ${Math.round(Math.min(CLOSURE_AHEAD, r.distance) / MI)} miles.`);
     } catch (err) { notes.push(`Live closure check didn't finish (${err.message}).`); }
   } else if (!hereKey) notes.push('No live road-closure check without a HERE key.');
-  return { hazards: classify(analyze(r, elements, extra), sp, { stopAlongs: stopAlongs(r) }), notes, liveFailed: state.liveFailed };
+  return { hazards: classify(analyze(r, elements, extra), sp, { stopAlongs: stopAlongs(r) }), notes, liveFailed: state.liveFailed, elements };
 }
 /** Where the trip's stops sit along a route (a local-deliveries road is fine only next to one of them) */
 function stopAlongs(r) {
@@ -390,7 +425,7 @@ function freeDetour(first) {
 function showNoRoute(ranked, { truckRouter, error }) {
   stopDrive();
   Object.assign(state, { route: null, choices: [], chosen: null, hazards: [], fed: [], weigh: [], reroute: null });
-  for (const k of ['route', 'alts', 'haz', 'plan', 'find']) layers[k].clearLayers();
+  for (const k of ['route', 'alts', 'haz', 'plan', 'find', 'notes', 'fuel', 'wx']) layers[k].clearLayers();
   $('#results').hidden = true;
   const spots = ranked[0].block;
   const pts = state.stops.map(s => [s.lat, s.lng]);
@@ -422,6 +457,7 @@ async function adopt(choice) {
   };
   for (const h of state.reroute.avoidedSpots) if (h.type === 'closed') addDetour({ id: h.closureId, lat: h.lat, lng: h.lng, text: h.raw, until: h.until });
   Object.assign(state, { chosen: choice, avoid: base.concat(choice.avoided || []), notes: choice.notes, hazards: choice.hazards, liveFailed: choice.liveFailed, unsafeOk: false });
+  state.roadNotes = roadNotes(state.route, choice.elements || []);
   setStatus('Checking federal bridge records…');
   state.fed = await fedAlongRoute(state.route, state.hazards, sp);
   state.weigh = (await weighAlongRoute(state.route)) || [];
@@ -439,6 +475,7 @@ async function adopt(choice) {
     : [why, toll, found, `Planned in ${state.planSecs} s.`].filter(Boolean).join(' '), state.liveFailed || left ? 'err' : n || m ? 'warn' : '');
   findTruckStops();
   findHiddenDetours();
+  checkWeather();
 }
 
 /** Route options, like a car GPS: tap one to use it */
@@ -513,12 +550,13 @@ async function findTruckStops() {
 /* ---------- rendering ---------- */
 function drawRoute() {
   const R = state.route;
-  layers.route.clearLayers(); layers.haz.clearLayers(); layers.plan.clearLayers();
+  layers.route.clearLayers(); layers.haz.clearLayers(); layers.plan.clearLayers(); layers.notes.clearLayers(); layers.fuel.clearLayers(); layers.wx.clearLayers();
   L.polyline(R.coords, { color: '#000', weight: 9, opacity: 0.5 }).addTo(layers.route);
   L.polyline(R.coords, { color: R.engine === 'osrm' ? '#f5a524' : '#12916a', weight: 6 }).addTo(layers.route);
   state.stops.forEach((s, i) => {
     const last = i === state.stops.length - 1;
-    L.marker([s.lat, s.lng], { icon: dotIcon(i === 0 ? '#12916a' : last ? '#e5484d' : '#2f81f7', i && !last ? String(i) : ''), title: s.label }).bindPopup(esc(s.label)).addTo(layers.route);
+    L.marker([s.lat, s.lng], { icon: dotIcon(i === 0 ? '#12916a' : last ? '#e5484d' : '#2f81f7', i && !last ? String(i) : ''), title: s.label })
+      .bindPopup(`${s.entrance ? '<b>Truck entrance</b><br>' : ''}${esc(s.label)}${s.note ? `<br><small>📝 ${esc(s.note)}</small>` : ''}`).addTo(layers.route);
   });
   if (!state.drive) map.fitBounds(L.latLngBounds(R.coords), { padding: [30, 30] });   // while driving, stay on the truck
 }
@@ -556,6 +594,9 @@ function render() {
   $('#rerouteNote').textContent = shown;
   $('#rerouteNote').className = 'engine ' + (rr?.cleared ? 'truck' : 'bad');
   $('#avoidBtn').hidden = !f.length;
+  const withNotes = state.stops.filter(s => s.note || s.entrance);
+  $('#stopNotes').hidden = !withNotes.length;
+  $('#stopNotes').innerHTML = withNotes.map(s => `<p><b>${esc(s.label)}</b>${s.entrance ? ' · routed to your saved truck entrance' : ''}${s.note ? `<br>📝 ${esc(s.note)}` : ''}</p>`).join('');
 
   const show = $('#showOk').checked ? state.hazards : f;
   layers.haz.clearLayers();
@@ -577,6 +618,8 @@ function render() {
     </button></li>`;
   }).join('') : `<li class="empty">${state.hazards.length ? `Your truck is within all ${state.hazards.length} mapped limits.` : state.liveFailed ? 'The live map check didn\'t finish, so this list may be incomplete.' : 'No mapped limits on this route.'}</li>`;
 
+  renderNotes();
+  renderFuel();
   const fed = state.fed;
   for (const r of fed) L.marker([r.lat, r.lng], { icon: signIcon(fedLabel(r), fedSignCls(r)) }).bindPopup(fedPopup(r)).addTo(layers.haz);
   $('#fedCard').hidden = false;
@@ -663,6 +706,124 @@ async function copySummary() {
 }
 
 /* ---------- drive mode (simulation or real GPS) ---------- */
+/* ---------- fuel plan ---------- */
+const fuel = { ...FUEL_DEFAULTS, ...store.get('cw.fuel', {}) };
+function renderFuel() {
+  const R = state.route; if (!R || !state.tl) return;
+  const P = fuelPlan(R.distance, fuel), start = departure();
+  layers.fuel.clearLayers();
+  const money = n => n.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
+  $('#fuelSummary').textContent = `About ${Math.round(P.gallons).toLocaleString('en-US')} gallons of diesel${fuel.dieselPrice ? `, about ${money(P.cost)} at $${(+fuel.dieselPrice).toFixed(2)}/gal` : ''}. `
+    + (P.stops.length ? `${plural(P.stops.length, 'fill-up')} needed (${Math.round(P.rangeMi)} miles per tank down to your ${fuel.reservePct}% reserve).` : `No fill-up needed: you'll arrive with fuel above your ${fuel.reservePct}% reserve.`);
+  $('#fuelList').innerHTML = P.stops.map((s, i) => `<li><div class="plan-head"><b>${s.along < 1 ? 'Fuel before you leave' : `Fuel by mile ${esc(miles(s.along))}`}</b>${s.along < 1 ? '' : ` · ${esc(fmtTime(clockAt(state.tl, state.hos, start, s.along)))}`}</div>
+    <button type="button" class="pick" data-fuel="${i}"><b>Find diesel before here</b></button></li>`).join('');
+  P.stops.forEach(s => { if (s.along > 1) L.marker(pointAt(R, s.along), { icon: dotIcon('#c2410c', '⛽'), title: 'Fuel by here' }).bindPopup(`Fuel by mile ${esc(miles(s.along))}`).addTo(layers.fuel); });
+  state.fuelPlan = P;
+}
+$('#fuelList').addEventListener('click', e => {
+  const b = e.target.closest('button[data-fuel]'); if (!b) return;
+  const s = state.fuelPlan.stops[+b.dataset.fuel];
+  findAlong('diesel', fuelWindow(s.along, state.drive?.lastAlong || 0));
+  $('#findCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+});
+for (const k of Object.keys(FUEL_DEFAULTS)) {
+  const el = $('#f-' + k); el.value = fuel[k];
+  el.addEventListener('input', () => { const v = parseFloat(el.value); if (!Number.isFinite(v)) return; fuel[k] = v; store.set('cw.fuel', fuel); renderFuel(); });
+}
+
+/* ---------- weather along the route ---------- */
+const mileAt = a => a < 0.5 * MI ? 'at the start' : `around mile ${Math.round(a / MI)}`;
+const WX_ICON = { wind: '💨', snow: '❄', ice: '🧊', rain: '🌧', storm: '⛈', fog: '🌫' };
+async function checkWeather() {
+  const R = state.route, card = $('#wxCard');
+  layers.wx.clearLayers();
+  if (!$('#wxCheck').checked || !R) { card.hidden = true; state.wx = null; return; }
+  card.hidden = false;
+  $('#wxList').replaceChildren();
+  $('#wxStatus').textContent = 'Checking the forecast along the route…';
+  const start = departure(), tl = state.tl, hos = state.hos;
+  const wx = await weatherAlong(R, a => clockAt(tl, hos, start, a));
+  if (state.route !== R) return;                                     // a newer plan replaced this one
+  state.wx = wx;
+  renderWeather();
+}
+function renderWeather() {
+  const wx = state.wx; if (!wx) return;
+  const when = d => d.toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+  const rows = [
+    ...wx.alerts.map(a => ({ icon: '⚠', level: a.severity === 'Extreme' || a.severity === 'Severe' || /warning/i.test(a.event) ? 'strike' : 'tight', title: a.event, sub: `${a.area ? a.area.split(';')[0] + ' · ' : ''}${mileAt(a.along)}, ${when(a.at)}`, lat: a.lat, lng: a.lng, along: a.along })),
+    ...wx.items.map(it => ({ icon: WX_ICON[it.kind] || '•', level: it.level === 'warn' ? 'strike' : 'tight', title: it.text,
+      sub: `${it.to - it.from > MI ? `miles ${Math.round(it.from / MI)}–${Math.round(it.to / MI)}` : mileAt(it.from)}, ${when(it.at)}${+it.untilAt !== +it.at ? '–' + it.untilAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ''}`, lat: it.lat, lng: it.lng, along: it.from }))
+  ].sort((a, b) => a.along - b.along);
+  const bad = rows.filter(r => r.level === 'strike').length;
+  $('#wxStatus').textContent = wx.errors.length && !wx.covered ? `Couldn't get the forecast (${wx.errors[0]}). Check the weather before you leave.`
+    : rows.length ? `${plural(rows.length, 'weather concern')} where you'll be driving${bad ? `, ${bad} serious` : ''}.`
+    : `No strong wind, snow, ice, storms or fog expected along the route at the times you'll be there${wx.covered < wx.points.length ? ' (the last part is past the 7-day forecast)' : ''}.`;
+  $('#wxStatus').className = rows.length ? (bad ? 'status err' : 'status warn') : 'muted';
+  $('#wxList').innerHTML = rows.map((r, i) => `<li class="lvl-${r.level}"><button type="button" data-w="${i}"><span class="note-ico n-wx" aria-hidden="true">${r.icon}</span><span class="t"><b>${esc(r.title)}</b>${esc(r.sub)}</span></button></li>`).join('');
+  state.wxRows = rows;
+  for (const r of rows) L.marker([r.lat, r.lng], { icon: L.divIcon({ className: 'clr', html: `<span class="note-ico n-wx" aria-hidden="true">${r.icon}</span>`, iconAnchor: [12, 12] }), title: r.title })
+    .bindPopup(`<b>${esc(r.title)}</b><br>${esc(r.sub)}`).addTo(layers.wx);
+}
+$('#wxList').addEventListener('click', e => { const b = e.target.closest('button[data-w]'); if (!b) return; const r = state.wxRows[+b.dataset.w]; focusMap(r.lat, r.lng, `<b>${esc(r.title)}</b><br>${esc(r.sub)}`); });
+
+/** Grades, curves and crossings: a short list (on the map too) that doesn't count as warnings */
+function renderNotes() {
+  const N = state.roadNotes || [], on = $('#roadNotes').checked;
+  layers.notes.clearLayers();
+  $('#notesCard').hidden = !on || !N.length;
+  if (!on || !N.length) return;
+  const count = t => N.filter(n => n.type === t).length, parts = [];
+  if (count('grade')) parts.push(plural(count('grade'), 'steep grade'));
+  if (count('curve')) parts.push(plural(count('curve'), 'sharp curve'));
+  if (count('rail')) parts.push(plural(count('rail'), 'railroad crossing'));
+  $('#notesSum').textContent = parts.join(' · ');
+  $('#notesList').innerHTML = N.map((n, i) => {
+    const t = noteText(n, { hazmat: profile.hazmat });
+    return `<li><button type="button" data-n="${i}"><span class="note-ico n-${n.type}" aria-hidden="true">${t.icon}</span>
+      <span class="t"><b>${esc(t.what)}</b>${n.name ? esc(n.name) + ' · ' : ''}mile ${esc(miles(n.along))}</span></button></li>`;
+  }).join('');
+  for (const n of N) {
+    const t = noteText(n, { hazmat: profile.hazmat });
+    L.marker([n.lat, n.lng], { icon: L.divIcon({ className: 'clr', html: `<span class="note-ico n-${n.type}" aria-hidden="true">${t.icon}</span>`, iconAnchor: [12, 12] }), title: t.what })
+      .bindPopup(`<b>${esc(t.what)}</b><br>${esc(t.tip)}${n.name ? '<br>' + esc(n.name) : ''}`).addTo(layers.notes);
+  }
+}
+$('#notesList').addEventListener('click', e => {
+  const b = e.target.closest('button[data-n]'); if (!b) return;
+  const n = state.roadNotes[+b.dataset.n], t = noteText(n, { hazmat: profile.hazmat });
+  focusMap(n.lat, n.lng, `<b>${esc(t.what)}</b><br>${esc(t.tip)}`);
+});
+/** The next grade, curve or railroad crossing close enough to mention (grades from 1½ mi, the rest from ½ mi) */
+function roadNoteAhead(along, speedMps) {
+  if (!$('#roadNotes').checked) return null;
+  const fast = (speedMps ?? 0) >= 20;
+  for (const n of state.roadNotes || []) {
+    const d = n.along - along;
+    if (d < -10) continue;
+    const show = n.type === 'grade' ? 1.5 * MI : 0.5 * MI;
+    if (d > show) return null;                                       // notes are in route order: nothing closer
+    const at = n.type === 'grade' ? MI : fast ? 0.3 * MI : 0.12 * MI;
+    const words = n.type === 'grade' ? 'one mile' : fast ? 'a quarter mile' : '500 feet';
+    return { n, t: noteText(n, { hazmat: profile.hazmat }), at, words };
+  }
+  return null;
+}
+/** A stop with the driver's own notes coming up within 2 miles */
+function noteAhead(along) {
+  const R = state.route;
+  return state.stops.slice(1).find(s => s.note && (() => { const a = snap(R, [s.lat, s.lng]).along; return a >= along - 50 && a - along <= 2 * MI; })()) || null;
+}
+/** Say the next turn at the right moments (2 mi, ½ mi and just before on fast roads; ¼ mi and just before on slow ones) */
+function speakTurn(step, along, speedMps) {
+  const D = state.drive;
+  if (!step || !$('#speakTurns').checked) return;
+  const idx = state.route.steps.indexOf(step), st = turnStage(step.along - along, speedMps);
+  if (!st || D.spoken.has(`t${idx}${st.key}`)) return;
+  D.spoken.add(`t${idx}${st.key}`);
+  const t = spokenText(step.text);
+  say(st.lead ? `${st.lead} ${t.charAt(0).toLowerCase()}${t.slice(1)}` : t);
+}
 function say(text) { try { speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(text)); } catch {} }
 function banner(html, cls = '') { const b = $('#banner'); b.innerHTML = html; b.className = cls; b.hidden = !html; }
 
@@ -711,6 +872,7 @@ function tick(along, p, where = 'on', speedMps = null) {
   const hosLine = nextStop ? ` · ${STOP_LABEL[nextStop.type]} due in ${hhmm(Math.max(0, nextStop.driven - secsAt(state.tl, along)))}` : '';
   const next = alertItems().find(a => a.along > along - 10);
   const scale = state.weigh.find(w => w.along > along - 10 && w.along - along < 2 * MI);
+  const rn = roadNoteAhead(along, speedMps ?? limit);
 
   if (where === 'maybe') { banner(`Leaving the route? <small>Checking your position… next: ${toStep}</small>`, 'warn'); return; }
   let carWarn = null;
@@ -722,12 +884,22 @@ function tick(along, p, where = 'on', speedMps = null) {
       const key = next.id + th;
       if (d <= th && !D.spoken.has(key)) { D.spoken.add(key); say(next.speak(words)); carAlert(carWarn); }
     }
+  } else if (rn) {
+    const d = rn.n.along - along, t = rn.t;
+    banner(`<span class="turn"><span class="note-ico" aria-hidden="true">${t.icon}</span><span>${esc(t.what)} in ${d < 300 ? Math.round(d / FT) + ' ft' : miles(d) + ' mi'}<small>${esc(t.tip)} · next: ${toStep}</small></span></span>`, 'warn');
+    carWarn = { id: rn.n.id, text: `${t.what} in ${miles(d)} mi`, detail: t.tip, distanceM: d, kind: 'caution' };
+    if (d <= rn.at && !D.spoken.has(rn.n.id)) { D.spoken.add(rn.n.id); say(t.speak(rn.words)); carAlert(carWarn); }
   } else if (scale) {
     const d = scale.along - along;
     banner(`Weigh station in ${d < 300 ? Math.round(d / FT) + ' ft' : miles(d) + ' mi'} <small>${esc(scale.name)} · next: ${toStep}</small>`);
     carWarn = { id: 'w' + scale.id, text: `Weigh station in ${miles(d)} mi`, detail: scale.name, distanceM: d, kind: 'weigh' };
     if (d <= MI && !D.spoken.has('w' + scale.id)) { D.spoken.add('w' + scale.id); say('Weigh station in one mile.'); carAlert(carWarn); }
-  } else banner(`<span class="turn">${arrow}<span>${toStep}<small>${esc(hosLine.replace(/^ · /, ''))}</small></span></span>`);
+  } else {
+    const exitTag = step?.exit ? `<span class="exitsign">EXIT ${esc(step.exit)}</span>` : '';
+    const near = noteAhead(along), small = near ? `📝 ${near.label}: ${near.note}` : hosLine.replace(/^ · /, '');
+    banner(`<span class="turn">${arrow}<span>${exitTag}${toStep}<small>${esc(small)}</small></span></span>`);
+    speakTurn(step, along, speedMps ?? limit);
+  }
   const car = carPayload({ ...carMsg, alert: carWarn });
   sendToCar(car);
   $('#dbEta').textContent = new Date(car.etaMs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -1112,7 +1284,7 @@ for (const k of ['drive', 'duty', 'cycle']) {
 }
 const localNow = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset(), 0, 0); return d.toISOString().slice(0, 16); };
 $('#hosStart').value = localNow();
-$('#hosStart').addEventListener('change', () => { if (state.route) { planTrip(); render(); findTruckStops(); } });
+$('#hosStart').addEventListener('change', () => { if (state.route) { planTrip(); render(); findTruckStops(); checkWeather(); } });
 
 async function dataStatus() {
   const [osm, fed] = await Promise.all([osmData.getIndex(), fedData.getIndex()]);
@@ -1165,27 +1337,28 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.ser
 
 // exposed for quick checks in the browser console
 /* ---------- find along the route ---------- */
-async function findAlong(cat) {
+async function findAlong(cat, win = null) {
   if (!state.route) return;
-  const from = state.drive?.lastAlong || 0, label = CATEGORIES[cat].label;
+  const from = win ? win.fromAlong : state.drive?.lastAlong || 0, label = CATEGORIES[cat].label;
   document.querySelectorAll('#findCard .chip').forEach(c => c.setAttribute('aria-pressed', String(c.dataset.cat === cat)));
   $('#findStatus').textContent = `Looking for ${label.toLowerCase()} ${from ? 'on the road ahead' : 'along the route'}…`;
   $('#findList').replaceChildren();
   try {
-    const list = await searchAlong(state.route, cat, { fromAlong: from, offline: offlineAlong });
+    const list = await searchAlong(state.route, cat, { fromAlong: from, offline: offlineAlong, ...(win ? { aheadM: win.aheadM } : {}) });
     if ($('#findCard .chip[aria-pressed="true"]')?.dataset.cat !== cat) return;    // another search started meanwhile
-    renderFound(list, label, from);
+    renderFound(list, label, from, win);
   } catch (err) {
     $('#findStatus').textContent = `Couldn't search right now (${err.message}). Try again in a minute.`;
   }
 }
-function renderFound(list, label, from) {
+function renderFound(list, label, from, win = null) {
   layers.find.clearLayers();
-  $('#findStatus').textContent = list.length ? `${plural(list.length, 'place')} near the route${from ? ' ahead' : ''}, in the order you'll reach them.`
-    : `No ${label.toLowerCase()} found near the route in the next 150 miles.`;
+  const span = !win ? 'in the next 150 miles' : win.fromAlong < MI ? `in the first ${Math.round(win.aheadM / MI)} miles` : `between mile ${Math.round(win.fromAlong / MI)} and mile ${Math.round((win.fromAlong + win.aheadM) / MI)}`;
+  $('#findStatus').textContent = list.length ? `${plural(list.length, 'place')} near the route ${win ? span : from ? 'ahead' : ''}, in the order you'll reach them.`.replace(/ ,/, ',')
+    : `No ${label.toLowerCase()} found near the route ${span}.`;
   $('#findList').replaceChildren(...list.map(p => {
     const li = document.createElement('li');
-    const inMi = Math.max(0, p.along - from);
+    const inMi = Math.max(0, p.along - (state.drive?.lastAlong || 0));
     li.innerHTML = `<div><b>${esc(p.name)}</b><span>${esc(p.kind)} · in ${miles(inMi)} mi · ${p.off < 160 ? 'on the route' : miles(p.off) + ' mi off the route'}</span></div><div class="acts"><button type="button" class="show">Show</button><button type="button" class="add">Add stop</button></div>`;
     const mk = L.marker([p.lat, p.lng], { icon: poiIcon, title: p.name }).bindPopup(`<b>${esc(p.name)}</b><br>${esc(p.kind)} · in ${miles(inMi)} mi`).addTo(layers.find);
     li.querySelector('.show').addEventListener('click', () => { document.body.classList.remove('finding'); map.setView([p.lat, p.lng], 15); mk.openPopup(); });
@@ -1282,3 +1455,8 @@ applyTheme();
 setInterval(applyTheme, 60000);                                     // auto turns dark at sunset, even mid-drive
 map.on('moveend', applyTheme);
 darkQuery?.addEventListener?.('change', applyTheme);
+
+for (const id of ['speakTurns', 'roadNotes', 'wxCheck']) {
+  $('#' + id).checked = store.get('cw.' + id, true);
+  $('#' + id).addEventListener('change', e => store.set('cw.' + id, e.target.checked));
+}

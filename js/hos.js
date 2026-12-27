@@ -115,3 +115,10 @@ export async function findStops(route, hosStops, { offline, overpassOpts = { att
   }
   return results;
 }
+
+/** Clock time when the truck reaches a point along the route, counting the planned breaks and rests before it */
+export function clockAt(tl, hos, start, along) {
+  const d = secsAt(tl, along);
+  const stopped = hos.stops.filter(s => s.driven <= d).reduce((t, s) => t + s.len, 0);
+  return new Date(+start + (d + stopped) * 1000);
+}

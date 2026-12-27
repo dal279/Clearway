@@ -3,9 +3,9 @@
    - Offline data (data/**): network first, cached copy when offline.
    - Map tiles: cache first, at most MAX_TILES kept (oldest dropped). Only tiles you've viewed are kept.
    - Routing, address search and Overpass: never cached (always live). */
-const VERSION = 'clearway-v14';
+const VERSION = 'clearway-v15';
 const SHELL = ['./', 'index.html', 'styles.css', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png',
-  'js/app.js', 'js/units.js', 'js/geo.js', 'js/restrictions.js', 'js/services.js', 'js/federal.js', 'js/osmdata.js', 'js/hos.js', 'js/reroute.js', 'js/closures.js', 'js/offline.js', 'js/choices.js', 'js/guidance.js', 'js/carbridge.js', 'js/along.js', 'js/theme.js', 'vendor/pmtiles.js', 'vendor/protomaps-leaflet.js',
+  'js/app.js', 'js/units.js', 'js/geo.js', 'js/restrictions.js', 'js/services.js', 'js/federal.js', 'js/osmdata.js', 'js/hos.js', 'js/reroute.js', 'js/closures.js', 'js/offline.js', 'js/choices.js', 'js/guidance.js', 'js/carbridge.js', 'js/along.js', 'js/theme.js', 'js/roadnotes.js', 'js/weather.js', 'js/fuel.js', 'js/places.js', 'vendor/pmtiles.js', 'vendor/protomaps-leaflet.js',
   'vendor/leaflet/leaflet.css', 'vendor/leaflet/leaflet.js', 'vendor/leaflet/images/marker-icon.png', 'vendor/leaflet/images/layers.png'];
 const TILES = 'clearway-tiles', MAX_TILES = 3000;
 

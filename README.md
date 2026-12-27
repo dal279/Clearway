@@ -171,6 +171,15 @@ Not there yet, roughly in order of value:
 
 ## Changelog
 
+### 0.10 — what truck drivers ask for
+Picked from driver reviews of Trucker Path, Hammer, TruckMap and Garmin dēzl, and from trucker forums:
+- **Spoken turn directions, on time.** Late or missing turn prompts are one of the most common complaints. On highways Clearway now speaks each turn at 2 miles, ½ mile and at the turn; on slower roads at ¼ mile and at the turn. It can be switched off in Settings → Voice and alerts.
+- **Exit numbers and sign text.** "Take exit 9 on the right toward Trenton, New Brunswick", with a green EXIT sign on the drive banner (free router; HERE's instructions already include them).
+- **Steep grade, sharp curve and railroad crossing alerts**, like Garmin's driver alerts. Grades come from OpenStreetMap incline tags and are called uphill or downhill in the direction you drive ("Steep grade in one mile. 7 percent downhill. Gear down before the top."). Curves come from the shape of the road where there's no turn instruction. Railroad crossings carry a hazmat stop reminder for hazmat loads. They're listed under the warnings, marked on the map and spoken as you get close. They never block a route.
+- **Weather along the route at the hour you get there**: wind gusts (with a warning for light or empty trailers from 40 mph), snow, freezing rain, rain near freezing, heavy rain, thunderstorms and fog, from Open-Meteo, plus National Weather Service alerts in effect where you'll be. Free, no key.
+- **Fuel plan.** Set tank size, miles per gallon, fuel on board, the reserve you keep and the diesel price. Clearway shows how much fuel the trip burns, what it costs, and where you'll need to fill up; "Find diesel before here" searches the 150 miles before each fill-up.
+- **Notes and truck entrances for your saved places.** Save gate codes, dock hours and check-in steps with a place, and tap the map to set where trucks go in. Trips there end at the truck entrance, the notes show with the route, and they appear on the drive banner in the last 2 miles.
+
 ### 0.9
 - **Day and night looks.** Settings → Appearance: **Auto** (dark from sunset to sunrise where you are, worked out from the sun's position, and it switches by itself mid-drive), **Day** (always light) or **Always dark**. The map darkens too in the dark look. The choice is saved and applied before the page draws, so there's no white flash at night.
 - **Cleaner layout.** Quieter header and cards, compact pill buttons for trip actions, a two-column action grid, tidy tool buttons instead of underlined links, grouped settings (Appearance, Routing, Saved places, Offline), and themed map controls and popups. Road-sign markers keep their real-world colors in both looks.

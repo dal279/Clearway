@@ -267,3 +267,20 @@ body.driving .leaflet-control-attribution{margin-bottom:76px}
 .place-btns button{width:auto}
 .stopnotes{border-left:3px solid var(--blue)} .stopnotes p{margin:0} .stopnotes p+p{margin-top:6px}
 #banner #pinCancel{margin-top:8px;min-height:44px;background:transparent;color:#fff;border-color:#fff}
+
+/* battery saver: map hidden, big directions on black (OLED pixels that are black use no power) */
+#dbSaver{min-width:52px;min-height:52px;padding:0 8px;border-radius:12px;border:1px solid var(--line);background:var(--surface-2);color:var(--ink);font-size:20px;cursor:pointer}
+#dbSaver[aria-pressed="true"]{background:#1d3b24;border-color:#46c25a}
+body.saver #map{visibility:hidden}
+body.saver #mapwrap{background:#000}
+body.saver #banner{top:22%;bottom:auto;padding:22px 20px;background:#000;border:2px solid #333;font-size:26px;line-height:1.25;box-shadow:none}
+body.saver #banner.alert{background:#3a0d0f;border-color:#d63a3f} body.saver #banner.warn{background:#2a1c00;border-color:#a86a00}
+body.saver #banner .turn .arrow{width:64px;height:64px}
+body.saver #banner small{font-size:17px;margin-top:6px}
+body.saver #speedBox{bottom:calc(96px + env(safe-area-inset-bottom));top:auto}
+body.saver #driveBar{background:#000;border-top-color:#222}
+body.saver #driveBar .eta b{color:#fff} body.saver #driveBar .eta span{color:#aaa}
+body.saver .leaflet-control-container{display:none}
+@media (max-width:400px){ #dbSaver{min-width:46px;padding:0 4px} }
+body.saver #dbFind{background:#111;color:#fff;border-color:#333}
+body.saver #speedBox .now{background:#111;color:#fff;box-shadow:none;border:1px solid #333} body.saver #speedBox .now small{color:#aaa}

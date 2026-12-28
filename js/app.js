@@ -825,10 +825,22 @@ function speakTurn(step, along, speedMps) {
   say(st.lead ? `${st.lead} ${t.charAt(0).toLowerCase()}${t.slice(1)}` : t);
 }
 function say(text) { try { speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(text)); } catch {} }
-function banner(html, cls = '') { const b = $('#banner'); b.innerHTML = html; b.className = cls; b.hidden = !html; }
+function banner(html, cls = '') {
+  const b = $('#banner');
+  if (b._html === html && b.className === cls) return;               // same text as a second ago: don't repaint
+  b._html = html; b.innerHTML = html; b.className = cls; b.hidden = !html;
+}
 
-/** Everything the driver should hear about, in route order */
+/** Everything the driver should hear about, in route order. Built once per change, not on every GPS update. */
+let alertCache = null;
 function alertItems() {
+  const key = [state.hazards, state.hazards.length, state.fed, state.fed.length, JSON.stringify(spec()), $('#showOk').checked].join('|');
+  if (alertCache && alertCache.h === state.hazards && alertCache.f === state.fed && alertCache.key === key) return alertCache.list;
+  const list = buildAlertItems();
+  alertCache = { h: state.hazards, f: state.fed, key, list };
+  return list;
+}
+function buildAlertItems() {
   const sp = spec(), you = `Your truck is ${ftIn(sp.heightM, true)}.`;
   const osm = flagged().map(h => {
     const what = h.type === 'height' ? `${ftIn(h.limit)} clearance` : h.type === 'ban' || h.type === 'restrict' ? h.kind : `${tons(h.limit)} ${h.type === 'axle' ? 'axle' : 'weight'} limit`;
@@ -853,9 +865,16 @@ function alertItems() {
 }
 
 function showMe(p) {
-  layers.me.clearLayers();
-  L.marker(p, { icon: L.divIcon({ className: 'clr', html: '<span class="me"></span>', iconAnchor: [9, 9] }) }).addTo(layers.me);
-  if (state.drive?.follow) map.setView(p, Math.max(map.getZoom(), 15), { animate: false });
+  if (state.drive?.saver) return;                                     // battery saver: the map isn't drawn at all
+  if (state.me && layers.me.hasLayer(state.me)) state.me.setLatLng(p);
+  else { layers.me.clearLayers(); state.me = L.marker(p, { icon: L.divIcon({ className: 'clr', html: '<span class="me"></span>', iconAnchor: [9, 9] }), interactive: false }).addTo(layers.me); }
+  if (!state.drive?.follow) return;
+  const z = Math.max(map.getZoom(), 15);
+  if (z === map.getZoom()) {                                          // skip the repaint when the truck moved less than 3 pixels
+    const a = map.latLngToContainerPoint(p), c = map.getSize().divideBy(2);
+    if (Math.abs(a.x - c.x) < 3 && Math.abs(a.y - c.y) < 3) return;
+  }
+  map.setView(p, z, { animate: false });
 }
 
 function tick(along, p, where = 'on', speedMps = null) {
@@ -918,6 +937,33 @@ function showSpeed(limitMps, speedMps) {
   if (v === 'warn') say(`You are over the speed limit. The limit is ${lim} miles per hour.`);
 }
 
+/* ---------- battery saver: no map while driving, big directions on black ---------- */
+function setSaver(on, { manual = false } = {}) {
+  const D = state.drive;
+  if (D) { D.saver = on; if (manual) D.saverManual = true; }
+  document.body.classList.toggle('saver', !!(on && D));
+  $('#dbSaver').setAttribute('aria-pressed', String(!!(on && D)));
+  if (!on && D) { setTimeout(() => { map.invalidateSize(); if (D.lastP) showMe(D.lastP); }, 50); }
+}
+async function initSaver() {
+  const pref = $('#saverPref').value;
+  setSaver(pref === 'always');
+  if (pref !== 'low' || !navigator.getBattery) return;
+  try {
+    const bat = await navigator.getBattery();
+    const check = () => {
+      const D = state.drive; if (!D || D.saverManual) return;
+      const low = bat.level <= 0.2 && !bat.charging;
+      if (low !== !!D.saver) { setSaver(low); if (low) setStatus('Battery is low: battery saver is on (map hidden, directions and warnings keep going). Tap 🔋 to show the map.', 'warn'); }
+    };
+    check();
+    if (!state.batWatch) { state.batWatch = true; bat.addEventListener('levelchange', check); bat.addEventListener('chargingchange', check); }
+  } catch { /* no battery info: the 🔋 button still works */ }
+}
+$('#dbSaver').addEventListener('click', () => setSaver(!state.drive?.saver, { manual: true }));
+$('#saverPref').value = store.get('cw.saverPref', 'low');
+$('#saverPref').addEventListener('change', e => { store.set('cw.saverPref', e.target.value); if (state.drive) { state.drive.saverManual = false; initSaver(); } });
+
 /** Keep the phone screen on while navigating (where the browser allows it) */
 async function keepAwake(on) {
   try {
@@ -954,6 +1000,7 @@ function startSim() {
   state.drive.closureTimer = setInterval(checkClosures, CLOSURE_POLL_MS);
   state.drive.speeding = speedMonitor();
   keepAwake(true);
+  initSaver();
   say('Simulation started.');
   toggleDriveButtons(true);
 }
@@ -971,6 +1018,7 @@ function startGPS() {
     .then(stop => { if (state.drive === D) D.unwatch = stop; else stop(); })      // stopped before GPS started
     .catch(err => gpsError({ code: 2, message: err.message }));
   keepAwake(true);
+  initSaver();
   say('Navigation started.');
   toggleDriveButtons(true);
 }
@@ -1201,7 +1249,8 @@ function stopDrive() {
   if (D.closureTimer) clearInterval(D.closureTimer);
   hideOffer();
   D.unwatch?.();
-  state.drive = null; layers.me.clearLayers(); banner('');
+  state.drive = null; layers.me.clearLayers(); state.me = null; banner('');
+  setSaver(false);
   $('#speedBox').hidden = true;
   keepAwake(false);
   carEnd();
@@ -1406,7 +1455,7 @@ if (Speech) {
 }
 renderSavedPlaces();
 
-window.clearway = { state, profile, tripSummary, map, checkClosuresNow: checkClosures };
+window.clearway = { state, profile, tripSummary, map, checkClosuresNow: checkClosures, onFix };
 onCarStop(() => { stopDrive(); setStatus('Navigation stopped from the car screen.'); });
 $('#offerYes').addEventListener('click', acceptOffer);
 $('#offlineBtn').addEventListener('click', openSaveDialog);

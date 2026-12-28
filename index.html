@@ -208,6 +208,17 @@ try { var t = JSON.parse(localStorage.getItem('cw.theme') || '"auto"'); document
           <label class="check small"><input id="wxCheck" type="checkbox" checked> Check the weather along the route (wind, snow, ice, fog)</label>
         </div>
         <div class="set-group">
+          <p class="set-title">Battery</p>
+          <label class="inline">Battery saver while driving
+            <select id="saverPref">
+              <option value="low">When battery is low (20%)</option>
+              <option value="always">Always</option>
+              <option value="off">Off</option>
+            </select>
+          </label>
+          <p class="hint">Battery saver hides the map while you drive and shows big directions on a black screen; it uses less power, especially on OLED screens, and it downloads no map pieces. GPS, voice and every warning keep working. Tap 🔋 on the drive bar to switch it any time. Your phone has to tell the browser its battery level for "when low" (Android Chrome does; iPhone doesn't, so use 🔋 there).</p>
+        </div>
+        <div class="set-group">
         <p class="set-title">Routing</p>
         <label>HERE API key (recommended)
           <input id="hereKey" type="password" placeholder="Key from platform.here.com" autocomplete="off">
@@ -251,7 +262,7 @@ try { var t = JSON.parse(localStorage.getItem('cw.theme') || '"auto"'); document
     <button id="areaBtn" class="floating" type="button">Show limits in view</button>
     <div id="driveBar" hidden>
       <div class="eta"><b id="dbEta">–</b><span id="dbLeft">–</span></div>
-      <div class="db-actions"><button id="dbFind" type="button" aria-expanded="false">Find</button><button id="dbStop" type="button" aria-label="Stop navigation">■ Stop</button></div>
+      <div class="db-actions"><button id="dbSaver" type="button" aria-pressed="false" aria-label="Battery saver" title="Battery saver">🔋</button><button id="dbFind" type="button" aria-expanded="false">Find</button><button id="dbStop" type="button" aria-label="Stop navigation">■ Stop</button></div>
     </div>
   </div>
 </main>

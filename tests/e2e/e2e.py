@@ -311,6 +311,7 @@ def run(p, scenario):
     page.add_init_script("window.__said = []; try { speechSynthesis.speak = u => __said.push(u.text); } catch (e) {}")
     if scenario == "places":                                             # a saved customer, as if starred earlier
         page.add_init_script("if (!localStorage.getItem('cw.places')) localStorage.setItem('cw.places', JSON.stringify([{ label: 'Acme DC', lat: 40.0, lng: -74.0 }]))")
+        page.add_init_script("navigator.getBattery = async () => ({ level: 0.15, charging: false, addEventListener() {} })")   # a phone at 15%
     if scenario in ("reroute-here", "closure", "tolls", "car"):          # a saved HERE key, as if typed into Settings
         page.add_init_script("localStorage.setItem('cw.hereKey', JSON.stringify('test-key'))")
     page.goto(base)
@@ -424,13 +425,27 @@ def run(p, scenario):
         near = page.evaluate("(() => { const R = clearway.state.route, a = R.distance - 1500, i = R.cum.findIndex(c => c > a), f = (a - R.cum[i - 1]) / (R.cum[i] - R.cum[i - 1]); return [0, 1].map(k => R.coords[i - 1][k] + (R.coords[i][k] - R.coords[i - 1][k]) * f); })()")
         ctx.set_geolocation({"latitude": near[0], "longitude": near[1]})
         page.click("#gpsBtn")
+        page.wait_for_function("() => document.body.classList.contains('saver')", timeout=5000)
+        check("battery saver is on" in page.inner_text("#status") and page.get_attribute("#dbSaver", "aria-pressed") == "true", "low battery turns battery saver on by itself, and says so")
+        check(page.evaluate("getComputedStyle(document.querySelector('#map')).visibility") == "hidden", "battery saver hides the map")
+        center0 = page.evaluate("[clearway.map.getCenter().lat, clearway.map.getCenter().lng]")
         page.wait_for_function("() => document.querySelector('#banner').textContent.includes('Gate 3')", timeout=10000)
+        check(page.evaluate("[clearway.map.getCenter().lat, clearway.map.getCenter().lng]") == center0, "with the map hidden, GPS updates don't move or redraw it")
+        check(page.is_visible("#banner") and page.is_visible("#driveBar"), "directions and the drive bar stay on screen")
         check(True, "approaching the stop shows its notes on the drive banner")
         close = page.evaluate("(() => { const R = clearway.state.route, a = R.distance - 300, i = R.cum.findIndex(c => c > a), f = (a - R.cum[i - 1]) / (R.cum[i] - R.cum[i - 1]); return [0, 1].map(k => R.coords[i - 1][k] + (R.coords[i][k] - R.coords[i - 1][k]) * f); })()")
         ctx.set_geolocation({"latitude": close[0], "longitude": close[1]})
         try: page.wait_for_function("() => __said.some(t => /^In a quarter mile, arrive/.test(t))", timeout=10000)
         except Exception: print("  said:", page.evaluate("__said"), "banner:", page.inner_text("#banner"), "steps:", page.evaluate("clearway.state.route.steps.map(s => [s.man, Math.round(s.along), s.text])"), "dist:", page.evaluate("clearway.state.route.distance"), "last:", page.evaluate("clearway.state.drive && clearway.state.drive.lastAlong")); raise
         check(True, "the turn is spoken a quarter mile ahead")
+        page.click("#dbSaver")
+        page.wait_for_timeout(200)
+        check(not page.evaluate("document.body.classList.contains('saver')") and page.evaluate("getComputedStyle(document.querySelector('#map')).visibility") == "visible", "🔋 brings the map back")
+        c = page.evaluate("[clearway.map.getCenter().lat, clearway.map.getCenter().lng]")
+        check(abs(c[0] - close[0]) < 0.001 and abs(c[1] - close[1]) < 0.001, "the map comes back centered on the truck")
+        page.click("#dbSaver"); page.wait_for_timeout(100)
+        check(page.evaluate("document.body.classList.contains('saver')"), "and 🔋 turns battery saver back on")
+        page.screenshot(path=os.path.join(OUT, "saver.png"))
         page.click("#stopBtn")
 
     if scenario == "short":

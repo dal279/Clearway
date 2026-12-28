@@ -171,6 +171,11 @@ Not there yet, roughly in order of value:
 
 ## Changelog
 
+### 0.11 — battery
+- **Battery saver while driving.** Hides the map and shows big directions on a black screen (black pixels use no power on OLED phones), and downloads no map pieces. GPS, voice, turn prompts and every warning keep working. It turns on by itself when the battery drops to 20% and isn't charging (where the browser reports battery level, e.g. Android Chrome), can be set to Always or Off in Settings → Battery, and the 🔋 button on the drive bar switches it any time.
+- **Less work per GPS update.** The warning list is built once per change instead of every second, the drive banner only repaints when its text changes, the position marker moves instead of being redrawn, and the map only pans when the truck has moved at least 3 pixels on screen.
+- **Native app:** background GPS reports every 10 meters instead of every movement.
+
 ### 0.10 — what truck drivers ask for
 Picked from driver reviews of Trucker Path, Hammer, TruckMap and Garmin dēzl, and from trucker forums:
 - **Spoken turn directions, on time.** Late or missing turn prompts are one of the most common complaints. On highways Clearway now speaks each turn at 2 miles, ½ mile and at the turn; on slower roads at ¼ mile and at the turn. It can be switched off in Settings → Voice and alerts.

@@ -1,6 +1,6 @@
-# Clearway: a truck route planner
+# Clearway Truck GPS
 
-Clearway plans truck routes and warns about **low clearances, weight limits, axle limits and truck bans**. It also plans **hours-of-service breaks** with truck stops to take them at. It runs in the browser and uses free data. There's no backend and no build step.
+**Clearway Truck GPS** (Clearway for short) plans truck routes and warns about **low clearances, weight limits, axle limits and truck bans**. It also plans **hours-of-service breaks** with truck stops to take them at. It runs in the browser and uses free data. There's no backend and no build step.
 
 ## Quick start
 
@@ -195,6 +195,11 @@ Not there yet, roughly in order of value:
    state truck networks (STAA), hazmat tunnel categories, IFTA miles-by-state report.
 
 ## Changelog
+
+### 0.13 — new name: Clearway Truck GPS
+- The app is now **Clearway Truck GPS**: browser tab, header, installed-app name, trip summaries, GPX files, CarPlay and Android Auto screens, and location permission prompts. On phones the header shows "Clearway" with "TRUCK GPS" underneath so it fits.
+- The label under the home-screen icon stays "Clearway" (a long name gets cut off there); the full name is used everywhere else, including the App Store and Google Play listings.
+- Unchanged on purpose: the app's bundle id (`app.clearway.nav`), code and class names, and saved settings, so nothing breaks for anyone already using it.
 
 ### 0.12 — parking reports, bug fixes
 - **Parking reports from other drivers.** "I'm parked here" on every rest area, truck parking lot and truck stop in Find along the route, with a 1–5 busy rating (5 = packed). Each place shows how many drivers are checked in now and the recent average, colored green to red. Update your rating while parked; Leaving (or driving off) checks you out. Server in `server/parking.py`; see "Parking reports server".

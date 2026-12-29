@@ -68,7 +68,7 @@ export function onCarStop(fn) { plugin('CarNav')?.addListener?.('stopNavigation'
 export async function watchPosition(onFix, onError) {
   const bg = plugin('BackgroundGeolocation');
   if (bg) {
-    const id = await bg.addWatcher({ backgroundTitle: 'Clearway is navigating', backgroundMessage: 'Keeping your truck route and warnings live.', requestPermissions: true, stale: false, distanceFilter: 10 },
+    const id = await bg.addWatcher({ backgroundTitle: 'Clearway Truck GPS is navigating', backgroundMessage: 'Keeping your truck route and warnings live.', requestPermissions: true, stale: false, distanceFilter: 10 },
       (loc, err) => err ? onError({ code: err.code === 'NOT_AUTHORIZED' ? 1 : 2, message: err.message }) :
         onFix({ coords: { latitude: loc.latitude, longitude: loc.longitude, accuracy: loc.accuracy, speed: loc.speed, heading: loc.bearing } }));
     return () => bg.removeWatcher({ id });

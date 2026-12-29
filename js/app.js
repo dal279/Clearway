@@ -673,7 +673,7 @@ function exportGPX() {
     ...state.hosStops.filter(Array.isArray).flat().map(p => wpt(p.lat, p.lng, p.tags.name || p.kind, p.kind))
   ];
   const trk = simplify(R.coords, 5).map(([a, b]) => `<trkpt lat="${a.toFixed(6)}" lon="${b.toFixed(6)}"/>`).join('');
-  const gpx = `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Clearway" xmlns="http://www.topografix.com/GPX/1/1">\n${w.join('\n')}\n<trk><name>${x(state.stops[0].label)} to ${x(state.stops.at(-1).label)}</name><trkseg>${trk}</trkseg></trk>\n</gpx>\n`;
+  const gpx = `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Clearway Truck GPS" xmlns="http://www.topografix.com/GPX/1/1">\n${w.join('\n')}\n<trk><name>${x(state.stops[0].label)} to ${x(state.stops.at(-1).label)}</name><trkseg>${trk}</trkseg></trk>\n</gpx>\n`;
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([gpx], { type: 'application/gpx+xml' }));
   a.download = 'clearway-route.gpx';
@@ -684,7 +684,7 @@ function exportGPX() {
 function tripSummary() {
   const R = state.route, H = state.hos, sp = spec();
   const lines = [
-    `Clearway trip: ${state.stops.map(s => s.label).join(' → ')}`,
+    `Clearway Truck GPS trip: ${state.stops.map(s => s.label).join(' → ')}`,
     `Truck: ${ftIn(sp.heightM)}, ${profile.weightLb.toLocaleString('en-US')} lb${profile.hazmat ? ', hazmat' : ''}`,
     `${miles(R.distance)} mi · ${hhmm(driveSeconds(state.tl))} driving · leave ${fmtTime(departure())} · arrive ${fmtTime(H.arrival)}`,
     `Routing: ${R.engine === 'here' ? 'HERE truck' : R.engine === 'ors' ? 'OpenRouteService truck' : 'car routing (not truck-checked)'}`,

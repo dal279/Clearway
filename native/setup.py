@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Turn the Capacitor projects into Clearway with CarPlay and Android Auto.
+"""Turn the Capacitor projects into Clearway Truck GPS with CarPlay and Android Auto.
 
 Run from native/ after `npx cap add ios` / `npx cap add android` (see README.md). Safe to run again:
 every step checks whether it's already done.
@@ -98,9 +98,9 @@ SWIFT_REPLACE = ["AppDelegate.swift", "CapacitorView.swift"]   # Capacitor's own
 
 
 def patch_plist(d):
-    d["CFBundleDisplayName"] = "Clearway"
-    d.setdefault("NSLocationWhenInUseUsageDescription", "Clearway uses your location for turn-by-turn truck directions and low-bridge warnings.")
-    d.setdefault("NSLocationAlwaysAndWhenInUseUsageDescription", "Clearway keeps guiding you and warning about low bridges while the screen is off or CarPlay is showing.")
+    d["CFBundleDisplayName"] = "Clearway"                          # the label under the home-screen icon; the App Store name is "Clearway Truck GPS"
+    d.setdefault("NSLocationWhenInUseUsageDescription", "Clearway Truck GPS uses your location for turn-by-turn truck directions and low-bridge warnings.")
+    d.setdefault("NSLocationAlwaysAndWhenInUseUsageDescription", "Clearway Truck GPS keeps guiding you and warning about low bridges while the screen is off or CarPlay is showing.")
     modes = d.setdefault("UIBackgroundModes", [])
     for m in ("location", "audio"):
         if m not in modes:
@@ -170,7 +170,7 @@ def main(argv=None):
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument("--web", action="store_true", help="only copy the web app into www/")
     o = a.parse_args(argv)
-    print("Clearway native setup")
+    print("Clearway Truck GPS native setup")
     copy_web()
     if o.web:
         return

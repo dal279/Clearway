@@ -2,7 +2,7 @@
   "name": "clearway-native",
   "private": true,
   "version": "0.6.0",
-  "description": "Clearway as an iPhone/Android app with CarPlay and Android Auto",
+  "description": "Clearway Truck GPS as an iPhone/Android app with CarPlay and Android Auto",
   "engines": { "node": ">=24" },
   "scripts": {
     "web": "python3 setup.py --web && npx cap copy",

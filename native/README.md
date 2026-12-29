@@ -1,4 +1,4 @@
-# Clearway on CarPlay and Android Auto
+# Clearway Truck GPS on CarPlay and Android Auto
 
 Car screens only run **native apps**, so this folder wraps the Clearway web app in a native iPhone/Android app
 (Capacitor) and adds the car-screen parts:

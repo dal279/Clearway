@@ -1,4 +1,4 @@
-# Publish Clearway to GitHub Pages on every push to main: a permanent https:// link to open on your phone.
+# Publish Clearway Truck GPS to GitHub Pages on every push to main: a permanent https:// link to open on your phone.
 # One-time: GitHub repo → Settings → Pages → Build and deployment → Source: GitHub Actions.
 name: Deploy to GitHub Pages
 on:

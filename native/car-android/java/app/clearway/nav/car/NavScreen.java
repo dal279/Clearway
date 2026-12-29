@@ -93,7 +93,7 @@ public final class NavScreen extends Screen implements CarNavStore.Listener, Def
         NavigationTemplate.Builder b = new NavigationTemplate.Builder();
         b.setActionStrip(new ActionStrip.Builder()
                 .addAction(new Action.Builder()
-                        .setTitle(s.navigating ? "Stop" : "Clearway")
+                        .setTitle(s.navigating ? "Stop" : "Clearway Truck GPS")
                         .setOnClickListener(() -> { if (s.navigating) CarNavStore.get().stopFromCar(); })
                         .build())
                 .build());
@@ -102,7 +102,7 @@ public final class NavScreen extends Screen implements CarNavStore.Listener, Def
             b.setDestinationTravelEstimate(estimate(s.remainingM, s.remainingS, s.etaMs));
         } else {
             b.setNavigationInfo(new MessageInfo.Builder("Plan a truck route on your phone")
-                    .setText("Clearway shows it here when you start driving.").build());
+                    .setText("Clearway Truck GPS shows it here when you start driving.").build());
         }
         return b.build();
     }

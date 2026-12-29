@@ -540,7 +540,7 @@ def run(p, scenario):
         page.click("#copyBtn")
         page.wait_for_function("() => document.querySelector('#status').textContent.includes('copied')")
         clip = page.evaluate("navigator.clipboard.readText()")
-        check("Clearway trip:" in clip and "13′8″" in clip and "Posted signs always win" in clip, "trip summary copied")
+        check("Clearway Truck GPS trip:" in clip and "13′8″" in clip and "Posted signs always win" in clip, "trip summary copied")
         with page.expect_download() as dl:
             page.click("#gpxBtn")
         gpx = open(dl.value.path()).read()

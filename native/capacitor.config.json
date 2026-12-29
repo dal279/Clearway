@@ -1,7 +1,11 @@
 {
   "appId": "app.clearway.nav",
-  "appName": "Clearway",
+  "appName": "Clearway Truck GPS",
   "webDir": "www",
-  "android": { "allowMixedContent": false },
-  "ios": { "contentInset": "never" }
+  "android": {
+    "allowMixedContent": false
+  },
+  "ios": {
+    "contentInset": "never"
+  }
 }

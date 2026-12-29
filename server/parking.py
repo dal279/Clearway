@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Clearway parking reports: drivers tell each other where they're parked and how full a lot is.
+"""Clearway Truck GPS parking reports: drivers tell each other where they're parked and how full a lot is.
 
 A driver at a rest area, truck parking lot or truck stop taps "I'm parked here" and rates how busy it is,
 1 (plenty of room) to 5 (packed). Everyone else sees, for each place, how many Clearway drivers are parked
@@ -244,7 +244,7 @@ class Handler(ApiMixin, BaseHTTPRequestHandler):
 
 
 def main():
-    a = argparse.ArgumentParser(description="Clearway parking reports server")
+    a = argparse.ArgumentParser(description="Clearway Truck GPS parking reports server")
     a.add_argument("--port", type=int, default=8080)
     a.add_argument("--host", default="0.0.0.0")
     a.add_argument("--db", default="parking.db", help="SQLite file (created if missing)")
@@ -253,7 +253,7 @@ def main():
     Handler.parking_store = ParkingStore(o.db)
     Handler.allow_origin = o.origin
     srv = ThreadingHTTPServer((o.host, o.port), Handler)
-    print(f"Clearway parking reports at http://{o.host or 'localhost'}:{o.port}{PREFIX}  (Ctrl+C to stop)")
+    print(f"Clearway Truck GPS parking reports at http://{o.host or 'localhost'}:{o.port}{PREFIX}  (Ctrl+C to stop)")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

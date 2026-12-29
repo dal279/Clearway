@@ -31,7 +31,13 @@ input:focus-visible,button:focus-visible,summary:focus-visible,select:focus-visi
 /* ---------- header ---------- */
 .bar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 16px;padding-top:calc(8px + env(safe-area-inset-top));background:var(--surface);border-bottom:1px solid var(--line)}
 .brand{display:flex;align-items:center;gap:10px;font:700 22px/1 "Barlow Condensed",sans-serif;letter-spacing:.3px}
-.brand h1{margin:0;font:inherit}
+.brand h1{margin:0;font:inherit;white-space:nowrap}
+.brand h1 .sub{font-weight:600;color:var(--muted)}
+.bar .chip{white-space:nowrap;flex:none}
+@media (max-width:560px){                                           /* phones: "Truck GPS" in small letters under the name */
+  .brand h1{display:flex;flex-direction:column;line-height:1}
+  .brand h1 .sub{font:700 11px/1.3 Barlow,sans-serif;letter-spacing:.12em;text-transform:uppercase}
+}
 .brand svg{width:36px;height:25px}
 .bar .chip{min-height:40px;padding:6px 14px;border-radius:999px;background:var(--surface-2);border:1px solid var(--line);color:var(--ink);font:600 15px Barlow,sans-serif;cursor:pointer}
 

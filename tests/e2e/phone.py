@@ -35,6 +35,11 @@ def layout(page, label):
     check(L["overflowX"] <= 1, f"{label}: nothing wider than the screen" + (f" (overflow {L['overflowX']}px)" if L["overflowX"] > 1 else ""))
     check(not L["offscreen"], f"{label}: no controls cut off the side" + (f": {L['offscreen'][:4]}" if L["offscreen"] else ""))
     check(not L["small"], f"{label}: every control is big enough to tap" + (f": {L['small'][:5]}" if L["small"] else ""))
+    hd = page.evaluate("""() => { const h = document.querySelector('.brand h1'), c = document.querySelector('.bar .chip');
+      if (!h || !c || !h.offsetParent) return null; const a = h.getBoundingClientRect(), b = c.getBoundingClientRect();
+      return { gap: b.left - a.right, clipped: h.scrollWidth > h.clientWidth + 1, chipLines: Math.round(b.height / parseFloat(getComputedStyle(c).lineHeight || 20)) }; }""")
+    if hd:
+        check(hd["gap"] >= 0 and not hd["clipped"], f"{label}: the app name isn't cut off or covered (gap {hd['gap']:.0f}px)")
 
 
 def run(p, name):

@@ -113,23 +113,36 @@ Clearway runs with **no keys at all**, but some of what it uses is a free public
 
 | What | Key? | Free tier | Before many drivers use it |
 |---|---|---|---|
-| **HERE** (truck routing, live closures, address search) | Yes, in Settings | A free monthly allowance per service, then pay per use; without a card on file the account is limited to 1,000 requests a day (check developer.here.com/pricing, it changes) | The one key that matters: real truck routing around height, weight and hazmat limits. Without it the app falls back to car routing plus its own checks. |
+| **HERE** (truck routing, live closures, address search) | On the Clearway server (or your own, in Settings) | A free allowance each month per service, then pay per use: truck routing 5,000 free then $2.75 per 1,000; address search 30,000 free; autosuggest and traffic 5,000 free (developers.here.com/plans, checked Dec 2026; it changes) | The one key that matters: real truck routing around height, weight and hazmat limits. Put it on the Clearway server and every driver gets it without a key. Without it the app falls back to car routing plus its own checks. |
 | OpenRouteService (truck routing, backup) | Optional, in Settings | 2,000 routes a day, 40 a minute | Fine as a backup. |
 | OSRM demo server (car routing when there's no key) | No | Demo only, no guarantees | Don't rely on it: get a HERE key, or run your own OSRM. |
 | OpenStreetMap map tiles (tile.openstreetmap.org) | No | Light use only (their tile policy) | Heavy use isn't allowed. Use the offline map pack (`tools/build_map_pack.py`, hosted with the app) or a tile provider with a key (MapTiler, Stadia, Protomaps). |
 | Overpass (bridge heights, weight limits, truck bans, grades, rest areas) | No | Shared public servers | Build the offline state data (`tools/build_osm_data.py`) so most checks never call Overpass; run your own Overpass for many users. |
 | Photon / Nominatim (address search without HERE) | No | Light use only | With a HERE key, search uses HERE instead. |
 | Open-Meteo, National Weather Service (weather along the route) | No | Free; Open-Meteo is free for non-commercial use | Open-Meteo has a paid plan for commercial apps. |
-| **Parking reports** (this repo's `server/parking.py`) | No | You host it | GitHub Pages can't run it: see below. |
+| **Clearway server** (this repo's `server/`: HERE key server + parking reports) | Holds the HERE key | You host it | GitHub Pages can't run it: see below. |
 
 Keys are typed into the app's Settings and stay in that browser; they're never in the code or the repo.
 
-## Parking reports server
+## Clearway server (HERE truck routing for every driver + parking reports)
+
+The app on GitHub Pages is static: it can't hold a secret. So the HERE key lives on a small server, and the app asks the server for routes; the server adds the key, asks HERE, and passes the answer back. Drivers get HERE truck routing without a key, and nobody can read yours: it is never in the app, the page, the share link or GitHub.
+
+- `server/app.py` serves both `/api/here/*` (the key server, `server/here_proxy.py`) and `/api/parking/*`. Python standard library only, plus SQLite.
+- Only the five HERE services Clearway uses are passed on, read-only, with limits so someone copying the address can't run up a bill: 60 requests a minute and 600 a day per address, 900 a day for the whole server, and **each HERE price line stops at 95% of its free monthly allowance**, so by default the HERE bill is $0. When a limit is reached the app plans with free routing and says so. Raise the caps with `HERE_MONTHLY_LIMITS=truck=20000` once you want to pay HERE for more. `/api/here/status` shows this month's usage.
+- Address searches are cached for a day, so repeated searches cost one HERE request.
+- If a driver types their own HERE key in Settings, the app uses that key instead and talks to HERE directly.
+
+**Deploying on Fly.io** (about $2 a month, less while it sleeps): install `flyctl`, then from `server/` run the four commands at the top of `server/fly.toml`. The key goes in with `fly secrets set HERE_API_KEY=…` typed into your own terminal. Then set `DEFAULT_SERVER` in `js/config.js` to the server's address (e.g. `https://clearway-truck-gps-server.fly.dev`) and push, so every copy of the app uses it. Any host that runs Docker or Python works the same way (`server/Dockerfile`); it needs a disk that survives restarts, or parking reports and the usage counts reset.
+
+Settings → Clearway server shows whether truck routing is coming from the server.
+
+## Parking reports
 
 Drivers check in at rest areas, truck parking and truck stops ("I'm parked here") and rate how busy it is from 1 (plenty of room) to 5 (packed). Everyone sees, for each place, how many Clearway drivers are parked there now and the recent busy rating (newer reports count more; reports older than 3 hours don't count). No accounts or names: each phone gets a random id. You have to be within about a mile of a place to check in; a check-in ends when you tap Leaving, when you drive more than 2 miles away, or after 14 hours.
 
 - **Testing:** `python3 tools/serve.py` already includes it at `/api/parking` (kept in memory; add `--parking-db parking.db` to keep reports).
-- **For real:** the app on GitHub Pages is static, so the parking server needs a host that runs Python: any small VPS, Fly.io, Render or Railway. `python3 server/parking.py --port 8080 --db parking.db --origin https://dal279.github.io` (or the Dockerfile in `server/`). Then put its address in the app under Settings → Parking reports, or set it as the default in `js/parking.js`.
+- **For real:** it runs on the Clearway server above. A different server can be typed in Settings → Clearway server.
 - It's one Python file with no dependencies, SQLite for storage, and rate limits per phone and per address.
 
 ## Known limits (read these before trusting it on the road)
@@ -195,6 +208,12 @@ Not there yet, roughly in order of value:
    state truck networks (STAA), hazmat tunnel categories, IFTA miles-by-state report.
 
 ## Changelog
+
+### 0.14 — truck routing for every driver, no key needed
+- New **Clearway server**: holds the HERE key so every driver gets HERE truck routing without one. The key never reaches the app, the website, share links or GitHub.
+- Stays inside HERE's free monthly allowance by default (each service stops at 95% of its free tier, counts saved across restarts), so the HERE bill is $0 unless you raise the caps. When a cap is reached, the app plans with free routing and tells the driver why.
+- Settings: "Parking reports" is now "Clearway server", and shows where truck routing is coming from. Your own HERE key is optional and takes priority.
+- Ready to deploy on Fly.io (`server/fly.toml`) or any Docker host.
 
 ### 0.13 — new name: Clearway Truck GPS
 - The app is now **Clearway Truck GPS**: browser tab, header, installed-app name, trip summaries, GPX files, CarPlay and Android Auto screens, and location permission prompts. On phones the header shows "Clearway" with "TRUCK GPS" underneath so it fits.

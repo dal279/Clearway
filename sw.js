@@ -3,9 +3,9 @@
    - Offline data (data/**): network first, cached copy when offline.
    - Map tiles: cache first, at most MAX_TILES kept (oldest dropped). Only tiles you've viewed are kept.
    - Routing, address search and Overpass: never cached (always live). */
-const VERSION = 'clearway-v19';
+const VERSION = 'clearway-v20';
 const SHELL = ['./', 'index.html', 'styles.css', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png',
-  'js/app.js', 'js/units.js', 'js/geo.js', 'js/restrictions.js', 'js/services.js', 'js/federal.js', 'js/osmdata.js', 'js/hos.js', 'js/reroute.js', 'js/closures.js', 'js/offline.js', 'js/choices.js', 'js/guidance.js', 'js/carbridge.js', 'js/along.js', 'js/theme.js', 'js/roadnotes.js', 'js/weather.js', 'js/fuel.js', 'js/places.js', 'js/parking.js', 'vendor/pmtiles.js', 'vendor/protomaps-leaflet.js',
+  'js/app.js', 'js/units.js', 'js/geo.js', 'js/restrictions.js', 'js/services.js', 'js/federal.js', 'js/osmdata.js', 'js/hos.js', 'js/reroute.js', 'js/closures.js', 'js/offline.js', 'js/choices.js', 'js/guidance.js', 'js/carbridge.js', 'js/along.js', 'js/theme.js', 'js/roadnotes.js', 'js/weather.js', 'js/fuel.js', 'js/places.js', 'js/parking.js', 'js/config.js', 'vendor/pmtiles.js', 'vendor/protomaps-leaflet.js',
   'vendor/leaflet/leaflet.css', 'vendor/leaflet/leaflet.js', 'vendor/leaflet/images/marker-icon.png', 'vendor/leaflet/images/layers.png'];
 const TILES = 'clearway-tiles', MAX_TILES = 3000;
 
@@ -34,6 +34,7 @@ self.addEventListener('fetch', e => {
     }));
     return;
   }
+  if (url.pathname.includes('/api/')) return;                       // Clearway server (routing, parking): always live, never cached
   if (url.pathname.endsWith('.pmtiles')) return;                   // map pack: range requests, saved trip tiles live in IndexedDB
   if (url.origin === location.origin && url.pathname.includes('/data/')) {
     e.respondWith(fetch(req).then(res => { if (res.ok) caches.open(VERSION).then(c => c.put(req, res.clone())); return res; })

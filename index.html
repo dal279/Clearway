@@ -209,9 +209,10 @@ try { var t = JSON.parse(localStorage.getItem('cw.theme') || '"auto"'); document
           <label class="check small"><input id="wxCheck" type="checkbox" checked> Check the weather along the route (wind, snow, ice, fog)</label>
         </div>
         <div class="set-group">
-          <p class="set-title">Parking reports</p>
-          <label>Parking server <input id="parkingApi" type="url" placeholder="Leave empty to use this site's /api/parking" spellcheck="false" autocomplete="off"></label>
-          <p class="hint">Drivers check in at rest areas and truck stops and rate how busy they are (1 = plenty of room, 5 = packed); everyone sees how many are parked and how full it is. No names or accounts: your phone gets a random id. Check-ins end when you tap Leaving or drive off, and after 14 hours. <span id="parkingNote"></span></p>
+          <p class="set-title">Clearway server</p>
+          <label>Server address <input id="parkingApi" type="url" placeholder="Leave empty for the built-in server" spellcheck="false" autocomplete="off"></label>
+          <p class="hint"><span id="serverNote"></span> The server gives every driver HERE truck routing without a key of their own, and runs parking reports.</p>
+          <p class="hint">Parking reports: drivers check in at rest areas and truck stops and rate how busy they are (1 = plenty of room, 5 = packed); everyone sees how many are parked and how full it is. No names or accounts: your phone gets a random id. Check-ins end when you tap Leaving or drive off, and after 14 hours. <span id="parkingNote"></span></p>
         </div>
         <div class="set-group">
           <p class="set-title">Battery</p>
@@ -226,9 +227,10 @@ try { var t = JSON.parse(localStorage.getItem('cw.theme') || '"auto"'); document
         </div>
         <div class="set-group">
         <p class="set-title">Routing</p>
-        <label>HERE API key (recommended)
+        <label>Your own HERE API key (optional)
           <input id="hereKey" type="password" placeholder="Key from platform.here.com" autocomplete="off">
         </label>
+        <p class="hint" style="margin:-4px 0 10px">Not needed when the Clearway server provides truck routing. If you add one, it's used instead and stays in this browser.</p>
         <label>OpenRouteService API key
           <input id="orsKey" type="password" placeholder="Key from openrouteservice.org" autocomplete="off">
         </label>

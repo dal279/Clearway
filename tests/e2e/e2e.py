@@ -245,11 +245,26 @@ class Mock:
 
 # ---------- the app, served from a temp copy (with optional offline data) ----------
 sys.path.insert(0, os.path.join(ROOT, "tools"))
-from serve import RangeHandler, parking  # noqa: E402  (the same server users run, parking reports included)
+from serve import RangeHandler, parking, here_proxy  # noqa: E402  (the same server users run, parking reports and HERE key server included)
 PACK_HITS = []
 
 
-def serve(app_dir):
+SERVER_KEY_CALLS = []
+
+
+def fake_here_upstream(url, timeout=25):
+    """What HERE answers the Clearway server (the real server code runs; only HERE itself is faked)"""
+    SERVER_KEY_CALLS.append(url)
+    u = urllib.parse.urlparse(url); q = urllib.parse.parse_qs(u.query)
+    if u.hostname == "router.hereapi.com":
+        o, d = [list(map(float, q[k][0].split(","))) for k in ("origin", "destination")]
+        return 200, json.dumps(here_route(line([o, d]))).encode()
+    if u.hostname == "data.traffic.hereapi.com":
+        return 200, b'{"results": []}'
+    return 200, b'{"items": []}'
+
+
+def serve(app_dir, here_key=None):
     class Quiet(RangeHandler):
         def log_message(self, *a):
             pass
@@ -259,6 +274,9 @@ def serve(app_dir):
                 PACK_HITS.append(self.headers.get("Range"))
             return super().send_head()
     Quiet.parking_store = parking.ParkingStore(":memory:")            # the real parking reports server, fresh for each run
+    SERVER_KEY_CALLS.clear()
+    Quiet.here_proxy = here_proxy.HereProxy(key=here_key, fetch=fake_here_upstream, usage_file="",
+                                            limits=here_proxy.monthly_limits("truck=0") if here_key == "used-up" else None) if here_key else None
     handler = functools.partial(Quiet, directory=app_dir)
     srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -295,7 +313,7 @@ def app_copy(with_data, pack=False):
 def run(p, scenario):
     print(f"\n== {scenario} ==")
     mock = Mock(scenario)
-    srv, base = serve(app_copy(scenario == "long", pack=scenario == "offline"))
+    srv, base = serve(app_copy(scenario == "long", pack=scenario == "offline"), here_key={"server-here": "server-secret-key", "server-used-up": "used-up"}.get(scenario))
     browser = p.chromium.launch()
     ctx = browser.new_context(viewport={"width": 1400, "height": 1000}, service_workers="block", accept_downloads=True,
                               geolocation={"latitude": 40.5279, "longitude": -74.381})
@@ -350,7 +368,7 @@ def run(p, scenario):
         frm.fill("40.0, -75.0"); to.fill("40.0, -74.0")
         page.click("#addStop")
         page.locator("#stopList input").nth(1).fill("40.0, -74.5")
-    elif scenario in ("no-route", "parking"):
+    elif scenario in ("no-route", "parking", "server-here", "server-used-up"):
         frm.fill("40.0, -75.0"); to.fill("40.0, -74.0")
     elif scenario == "places":
         page.locator("details:has(#savedPlaces) > summary").click()
@@ -410,6 +428,21 @@ def run(p, scenario):
             check("No strong wind, snow, ice, storms or fog expected" in wx, "calm weather says so")
         check(any("api.open-meteo.com" in u and "wind_gusts_10m" in u for u in mock.calls), "forecast asked for wind gusts along the route")
     check("gallons of diesel" in page.inner_text("#fuelSummary"), "fuel plan shows how much diesel the trip burns")
+
+    if scenario == "server-here":
+        check(page.evaluate("localStorage.getItem('cw.hereKey')") in (None, '""', ""), "this phone has no HERE key of its own")
+        check(page.evaluate("clearway.state.route.engine") == "here", "the route is HERE truck routing anyway, through the Clearway server")
+        check(any("/v8/routes" in u for u in SERVER_KEY_CALLS) and all("apiKey=server-secret-key" in u for u in SERVER_KEY_CALLS), "the server added its own key when it asked HERE")
+        check(not any("hereapi.com" in u for u in mock.calls), "the phone never talked to HERE directly")
+        check(not any("server-secret-key" in u for u in mock.calls), "the key never appeared in anything the phone sent")
+        page.locator("details:has(#serverNote) > summary").click()
+        check("through the Clearway server" in page.inner_text("#serverNote"), "Settings says truck routing comes from the server")
+        check("HERE truck routing" in page.inner_text("#results"), "the results say HERE truck routing")
+
+    if scenario == "server-used-up":
+        check(page.evaluate("clearway.state.route.engine") == "osrm", "out of free HERE allowance: the route still comes, from free routing")
+        check("isn't available right now" in page.inner_text("#results"), "and the results say why it isn't truck routing")
+        check(not any("/v8/routes" in u for u in SERVER_KEY_CALLS), "the server didn't ask HERE past the limit")
 
     if scenario == "parking":
         page.click("#findCard .chip[data-cat=parking]")
@@ -831,7 +864,8 @@ def run(p, scenario):
         check("may be incomplete" in haz, "warnings list says it may be incomplete")
         check("err" in page.get_attribute("#status", "class") and "didn't finish" in status and "No height" not in status, "status says the check didn't finish instead of 'nothing found'")
 
-    real_errors = [e for e in errors if "favicon" not in e and "404 (File not found)" not in e and not (scenario == "overpass-down" and "400 (Bad Request)" in e)]   # missing optional data files are expected
+    real_errors = [e for e in errors if "favicon" not in e and "404 (File not found)" not in e and not (scenario == "overpass-down" and "400 (Bad Request)" in e)
+                   and not (scenario == "server-used-up" and "429 (Too Many Requests)" in e)]   # missing optional data files are expected
     check(not real_errors, "no script errors" + (": " + "; ".join(real_errors[:3]) if real_errors else ""))
     browser.close(); srv.shutdown()
 
@@ -839,7 +873,7 @@ def run(p, scenario):
 if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)
     with sync_playwright() as p:
-        for s in (sys.argv[1:] or ["short", "long", "overpass-down", "reroute-free", "reroute-via", "no-route", "places", "parking", "reroute-here", "offroute", "closure", "offline", "tolls", "car"]):
+        for s in (sys.argv[1:] or ["short", "long", "overpass-down", "reroute-free", "reroute-via", "no-route", "places", "parking", "server-here", "server-used-up", "reroute-here", "offroute", "closure", "offline", "tolls", "car"]):
             run(p, s)
     print(f"\n{'ALL PASSED' if not fails else str(len(fails)) + ' FAILED'}")
     sys.exit(1 if fails else 0)

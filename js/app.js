@@ -1,3 +1,4 @@
+import { DEFAULT_SERVER } from './config.js';
 import { BUSY, NEAR_M, parkable, apiBase, deviceId, statusText, busyLevel, parkingStatus, myCheckin, checkIn, checkOut } from './parking.js';
 import { samePlace, withPlace, updatePlace } from './places.js';
 import { fuelPlan, fuelWindow, FUEL_DEFAULTS } from './fuel.js';
@@ -8,7 +9,7 @@ import { roadNotes, noteText } from './roadnotes.js';
 import { IN, MI, FT, esc, ftIn, tons, lbs, miles, hhmm, plural, sleep, truckSpec } from './units.js';
 import { prepRoute, pointAt, snap, simplify, hav } from './geo.js';
 import { analyze, classify, VERDICT, hazSign, hazMargin, limitsOf, exceeds } from './restrictions.js';
-import { geocode, suggest, reverseGeocode, encodeTrip, decodeTrip, routeHERE, routeHEREAll, routeORS, routeOSRMAll, routeOSRMLegs, stitch, hereHazards, closuresAlong, hereIncidents, fetchRestrictions, overpass } from './services.js';
+import { geocode, suggest, reverseGeocode, encodeTrip, decodeTrip, routeHERE, routeHEREAll, routeORS, routeOSRMAll, routeOSRMLegs, stitch, hereHazards, closuresAlong, hereIncidents, fetchRestrictions, overpass , serverKey, viaServer } from './services.js';
 import { fedData, fedAlongRoute, fedConcern, fedLabel, fedSignCls, fedPopup, FED_KIND, CONCERN, SEVERE, fedCategory } from './federal.js';
 import { osmData, osmAlongRoute, offlineStops, offlineAlong, weighAlongRoute, toElement } from './osmdata.js';
 import { CATEGORIES, searchAlong } from './along.js';
@@ -32,7 +33,7 @@ const store = {
 const DEFAULTS = { hFt: 13, hIn: 6, weightLb: 80000, lengthFt: 72, widthIn: 102, axleLb: 34000, bufferIn: 3, maxMph: 65, axles: 5, hazmat: false };
 const profile = { ...DEFAULTS, ...store.get('cw.profile', {}) };
 const hours = { drive: 0, duty: 0, cycle: 0, ...store.get('cw.hours', {}) };
-let orsKey = store.get('cw.orsKey', ''), hereKey = store.get('cw.hereKey', '');
+let orsKey = store.get('cw.orsKey', ''), myHereKey = store.get('cw.hereKey', ''), hereKey = myHereKey;   // hereKey: your own, or the Clearway server's
 const spec = () => truckSpec(profile);
 
 const state = { stops: [], route: null, hazards: [], fed: [], weigh: [], avoid: [], drive: null, hos: null, tl: null, hosStops: [], notes: [], reroute: null, detours: [] };
@@ -231,6 +232,7 @@ async function resolveStops() {
 
 async function plan(e) {
   e?.preventDefault();
+  await Promise.race([state.serverReady, sleep(4000)]);              // know whether the server offers truck routing first
   if (!navigator.onLine) {
     setStatus(saved ? `You're offline, and planning a route needs service. Open your saved trip (${tripName(saved)}) instead, or plan when you have signal.` : "You're offline, and planning a route needs service. Plan when you have signal.", 'err');
     return;
@@ -320,12 +322,20 @@ async function findHiddenDetours() {
 /* ---------- planning: real-road options from the router, each checked, picked the way the driver asked ---------- */
 async function gatherRoutes(sp, base, avoidTolls) {
   const pool = [];
+  state.serverFallback = false;
   if (hereKey) {
     if (avoidTolls) {   // HERE avoids tolls where it can; if it can't, it says so (violatedAvoidTollRoad) or finds nothing
       try { pool.push(...await routeHEREAll(state.stops, sp, hereKey, base, { avoidTolls: true, alternatives: 2 })); }
       catch (err) { console.warn('No toll-avoiding route:', err.message); }
     }
-    pool.push(...await routeHEREAll(state.stops, sp, hereKey, base, { alternatives: 2 }));
+    try { pool.push(...await routeHEREAll(state.stops, sp, hereKey, base, { alternatives: 2 })); }
+    catch (err) {
+      if (!viaServer(hereKey) || pool.length) throw err;          // your own key: show its error
+      // the Clearway server is busy, out of this month's free allowance, or down: plan with free routing instead
+      console.warn('Clearway server routing unavailable:', err.message);
+      state.serverFallback = true;
+      pool.push(...await routeOSRMAll(state.stops, true));
+    }
   } else if (orsKey) {
     if (avoidTolls) { try { pool.push(await routeORS(state.stops, sp, orsKey, base, { avoidTolls: true })); } catch (err) { console.warn(err.message); } }
     pool.push(await routeORS(state.stops, sp, orsKey, base));
@@ -585,6 +595,7 @@ function render() {
   note.className = 'engine ' + (R.engine === 'osrm' ? 'car' : 'truck');
   note.textContent = (R.engine === 'here' ? `HERE truck routing for ${who}${avoiding}. HERE plans around the restrictions it knows; any it couldn't avoid are listed below.`
     : R.engine === 'ors' ? `OpenRouteService truck routing for ${who}${avoiding}. The map check below is a second opinion.`
+    : state.serverFallback ? `Car routing: the Clearway truck-routing server isn't available right now (busy, or this month's free allowance is used up). This route may use parkways or truck-restricted roads; Clearway's own checks below still apply. Drive time is capped at ${profile.maxMph} mph.`
     : `Car routing (no API key): this route may use parkways or truck-restricted roads. Drive time is capped at ${profile.maxMph} mph. Add a key in Settings for truck-legal routing.`);
   $('#dataNote').textContent = state.notes.join(' ');
   const rr = state.reroute, rrText = rr ? rerouteText(rr, R.engine !== 'osrm', true) : '';
@@ -1365,8 +1376,8 @@ relabel();
 $('#addStop').addEventListener('click', addStop);
 $('#swap').addEventListener('click', reverseStops);
 $('#myLoc').addEventListener('click', useMyLocation);
-$('#hereKey').value = hereKey;
-$('#hereKey').addEventListener('change', e => { hereKey = e.target.value.trim(); store.set('cw.hereKey', hereKey); });
+$('#hereKey').value = myHereKey;
+$('#hereKey').addEventListener('change', e => { myHereKey = e.target.value.trim(); store.set('cw.hereKey', myHereKey); checkServer(); });
 $('#orsKey').value = orsKey;
 $('#orsKey').addEventListener('change', e => { orsKey = e.target.value.trim(); store.set('cw.orsKey', orsKey); });
 $('#tripForm').addEventListener('submit', plan);
@@ -1439,10 +1450,23 @@ function renderFound(list, label, from, win = null) {
   showParking(parkItems);
 }
 /* ---------- parking reports: who's parked where, and how busy it is ---------- */
-const parkBase = () => apiBase(store.get('cw.parkingApi', ''), location.origin);
+const serverBase = () => apiBase(store.get('cw.parkingApi', '') || DEFAULT_SERVER, location.origin).replace(/\/api\/parking$/, '');
+const parkBase = () => serverBase() + '/api/parking';
+/** Does the Clearway server offer HERE truck routing? Then drivers without their own key use it. */
+async function checkServer() {
+  let st = null;
+  try { const r = await fetch(serverBase() + '/api/here/status', { cache: 'no-store' }); if (r.ok) st = await r.json(); } catch { /* no server */ }
+  state.serverHere = !!st?.here;
+  hereKey = myHereKey || (state.serverHere ? serverKey(serverBase()) : '');
+  $('#serverNote').textContent = myHereKey ? 'Truck routing: your own HERE key.'
+    : state.serverHere ? 'Truck routing: through the Clearway server. Connected.'
+    : 'Truck routing: no server with a HERE key found, so routes use free car routing plus Clearway\'s own checks.';
+  return state.serverHere;
+}
+state.serverReady = checkServer();
 const myDevice = () => deviceId(store);
 $('#parkingApi').value = store.get('cw.parkingApi', '');
-$('#parkingApi').addEventListener('change', e => { store.set('cw.parkingApi', e.target.value.trim()); state.parkingDown = false; syncParked(); });
+$('#parkingApi').addEventListener('change', e => { store.set('cw.parkingApi', e.target.value.trim()); state.parkingDown = false; syncParked(); checkServer(); });
 
 function parkedHere() { const p = store.get('cw.parked', null); return p && p.expires > Date.now() / 1000 ? p : null; }
 function renderParkedBar() {

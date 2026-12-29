@@ -7,11 +7,12 @@ import argparse, functools, http.server, os, re, sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "server"))
 import parking  # noqa: E402  (parking reports API, served at /api/parking for local testing)
+import here_proxy  # noqa: E402  (HERE key server at /api/here when HERE_API_KEY is set)
 
 
-class RangeHandler(parking.ApiMixin, http.server.SimpleHTTPRequestHandler):
+class RangeHandler(here_proxy.ProxyMixin, parking.ApiMixin, http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
-        if not self._api("GET"):
+        if not (self._here("GET") or self._api("GET")):
             super().do_GET()
 
     def do_HEAD(self):
@@ -22,7 +23,7 @@ class RangeHandler(parking.ApiMixin, http.server.SimpleHTTPRequestHandler):
             self.send_error(405)
 
     def do_OPTIONS(self):
-        if not self._api("OPTIONS"):
+        if not (self._here("OPTIONS") or self._api("OPTIONS")):
             self.send_error(405)
 
     extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map,
@@ -134,6 +135,8 @@ def main():
     a.add_argument("--parking-db", default=":memory:", help="where to keep parking reports (default: in memory, gone when the server stops)")
     o = a.parse_args()
     RangeHandler.parking_store = parking.ParkingStore(o.parking_db)
+    if os.environ.get("HERE_API_KEY"):
+        RangeHandler.here_proxy = here_proxy.HereProxy()
     handler = functools.partial(RangeHandler, directory=o.dir)
     host = "" if (o.lan or o.tunnel) else "127.0.0.1"
     srv = http.server.ThreadingHTTPServer((host, o.port), handler)

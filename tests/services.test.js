@@ -131,3 +131,14 @@ test('OSRM offers alternative routes for a plain A-to-B trip only', async () => 
   assert.equal((await routeOSRM([{ lat: 40, lng: -74 }, { lat: 40.02, lng: -74 }])).duration, 100);
   assert.ok(!calls[2].url.includes('alternatives'));
 });
+
+test('HERE requests go straight to HERE with your own key, or to the Clearway server without one', async () => {
+  const { hereUrl, serverKey, viaServer } = await import('../js/services.js');
+  const own = hereUrl('router.hereapi.com', '/v8/routes', new URLSearchParams({ transportMode: 'truck', apiKey: 'old' }), 'MYKEY');
+  assert.equal(own, 'https://router.hereapi.com/v8/routes?transportMode=truck&apiKey=MYKEY');
+  const k = serverKey('https://srv.example.com/');
+  assert.equal(viaServer(k), true); assert.equal(viaServer('MYKEY'), false);
+  const s = hereUrl('geocode.search.hereapi.com', '/v1/geocode', { q: 'Edison, NJ' }, k);
+  assert.equal(s, 'https://srv.example.com/api/here/geocode/v1/geocode?q=Edison%2C+NJ');
+  assert.ok(!s.includes('apiKey'), 'no key leaves the phone');
+});

@@ -32,7 +32,7 @@ export async function geocode(q, { hereKey } = {}) {
   const m = q.match(LATLNG);
   if (m) return { lat: +m[1], lng: +m[2], label: q.trim() };
   if (hereKey) {
-    const r = await fetch(`https://geocode.search.hereapi.com/v1/geocode?q=${encodeURIComponent(q)}&in=countryCode:USA,CAN&limit=1&apiKey=${encodeURIComponent(hereKey)}`);
+    const r = await fetch(hereUrl('geocode.search.hereapi.com', '/v1/geocode', { q, in: 'countryCode:USA,CAN', limit: 1 }, hereKey));
     const j = await r.json().catch(() => ({}));
     const it = j.items?.[0];
     if (r.ok && it?.position) return { lat: it.position.lat, lng: it.position.lng, label: it.address?.label || it.title };
@@ -55,7 +55,7 @@ export async function geocode(q, { hereKey } = {}) {
 export async function reverseGeocode(lat, lng, { hereKey } = {}) {
   try {
     if (hereKey) {
-      const r = await fetch(`https://revgeocode.search.hereapi.com/v1/revgeocode?at=${lat},${lng}&limit=1&apiKey=${encodeURIComponent(hereKey)}`);
+      const r = await fetch(hereUrl('revgeocode.search.hereapi.com', '/v1/revgeocode', { at: `${lat},${lng}`, limit: 1 }, hereKey));
       const it = (await r.json().catch(() => ({}))).items?.[0];
       if (r.ok && it) return it.address?.label || it.title;
     }
@@ -82,7 +82,7 @@ export async function suggest(q, { hereKey, near, signal } = {}) {
   if (q.trim().length < 3 || LATLNG.test(q)) return [];
   if (hereKey) {
     const at = near ? `${near[0]},${near[1]}` : '39.8,-98.6';
-    const r = await fetch(`https://autosuggest.search.hereapi.com/v1/autosuggest?q=${encodeURIComponent(q)}&at=${at}&in=countryCode:USA,CAN&limit=6&apiKey=${encodeURIComponent(hereKey)}`, { signal });
+    const r = await fetch(hereUrl('autosuggest.search.hereapi.com', '/v1/autosuggest', { q, at, in: 'countryCode:USA,CAN', limit: 6 }, hereKey), { signal });
     const j = await r.json().catch(() => ({}));
     if (r.ok) return (j.items || []).filter(i => i.position).map(i => ({ label: i.address?.label || i.title, lat: i.position.lat, lng: i.position.lng }));
   }
@@ -144,10 +144,24 @@ export function corridorChunks(coords, { maxPts = 300, tolM = 15 } = {}) {
   return out;
 }
 
+/* ---------- HERE requests: with your own key, or through the Clearway server (which holds the key) ---------- */
+const HERE_SERVICES = { 'router.hereapi.com': 'router', 'geocode.search.hereapi.com': 'geocode', 'revgeocode.search.hereapi.com': 'revgeocode',
+  'autosuggest.search.hereapi.com': 'autosuggest', 'data.traffic.hereapi.com': 'traffic' };
+/** "server:<address>" in place of a key means: ask the Clearway server, which adds the key itself */
+export const serverKey = base => 'server:' + base.replace(/\/+$/, '');
+export const viaServer = key => typeof key === 'string' && key.startsWith('server:');
+export function hereUrl(host, path, params, key) {
+  const q = (params instanceof URLSearchParams ? params : new URLSearchParams(params));
+  q.delete('apiKey');
+  if (viaServer(key)) return `${key.slice(7)}/api/here/${HERE_SERVICES[host]}${path}?${q}`;
+  q.set('apiKey', key);
+  return `https://${host}${path}?${q}`;
+}
+const keyHint = key => viaServer(key) ? ' (the Clearway server)' : ' (check the HERE API key in Settings)';
+
 /** HERE Traffic API v7 incidents in an area ("corridor:…;r=…" or "circle:lat,lng;r=…"), normalized */
 export async function hereIncidents(key, area) {
-  const p = new URLSearchParams({ in: area, locationReferencing: 'shape', apiKey: key });
-  const r = await fetch('https://data.traffic.hereapi.com/v7/incidents?' + p);
+  const r = await fetch(hereUrl('data.traffic.hereapi.com', '/v7/incidents', { in: area, locationReferencing: 'shape' }, key));
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error('HERE traffic: ' + (j.title || j.error_description || 'HTTP ' + r.status));
   return (j.results || []).map(normIncident);
@@ -215,8 +229,7 @@ export async function routeHEREAll(stops, spec, key, avoid = [], { departureTime
     'vehicle[grossWeight]': Math.round(spec.grossKg),            // kilograms
     'vehicle[weightPerAxle]': Math.round(spec.axleKg),
     'vehicle[axleCount]': spec.axles || 5,                        // toll prices depend on it
-    'avoid[features]': avoidTolls ? 'ferry,carShuttleTrain,tollRoad' : 'ferry,carShuttleTrain',   // roads only: no boats or car trains
-    apiKey: key
+    'avoid[features]': avoidTolls ? 'ferry,carShuttleTrain,tollRoad' : 'ferry,carShuttleTrain'   // roads only: no boats or car trains
   });
   for (const s of stops.slice(1, -1)) p.append('via', `${s.lat},${s.lng}`);
   if (spec.hazmat) p.set('vehicle[shippedHazardousGoods]', 'other');
@@ -226,9 +239,9 @@ export async function routeHEREAll(stops, spec, key, avoid = [], { departureTime
     const d = 25 / 110540, e = 25 / (111320 * Math.cos(la * Math.PI / 180));
     return `bbox:${(ln - e).toFixed(6)},${(la - d).toFixed(6)},${(ln + e).toFixed(6)},${(la + d).toFixed(6)}`;
   }).join('|'));
-  const r = await fetch('https://router.hereapi.com/v8/routes?' + p);
+  const r = await fetch(hereUrl('router.hereapi.com', '/v8/routes', p, key));
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error('HERE truck routing: ' + (j.title || j.error_description || j.error || 'HTTP ' + r.status) + (r.status === 401 || r.status === 403 ? ' (check the HERE API key in Settings)' : ''));
+  if (!r.ok) throw new Error('HERE truck routing: ' + (j.title || j.error_description || j.error || 'HTTP ' + r.status) + (r.status === 401 || r.status === 403 || r.status === 429 ? keyHint(key) : ''));
   if (!j.routes?.length) throw new Error('HERE found no truck route' + (j.notices?.length ? ': ' + j.notices.map(n => n.title).join('; ') : '.'));
   return j.routes.map((route, alt) => parseHERE(route, alt, avoidTolls));
 }

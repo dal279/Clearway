@@ -1,0 +1,37 @@
+# Clearway Truck GPS server on Fly.io: HERE key server + parking reports.
+# From this folder:  fly launch --copy-config --no-deploy   (pick a name; it may change "app" below)
+#                    fly volumes create clearway_data --size 1 --region iad
+#                    fly secrets set HERE_API_KEY=<your key>     (typed into your own terminal, never committed)
+#                    fly deploy
+app = "clearway-truck-gps-server"
+primary_region = "iad"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PARKING_DB = "/data/parking.db"          # parking reports and HERE usage counts live on the volume, so they survive restarts
+
+[[mounts]]
+  source = "clearway_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "stop"              # sleeps when no one is using it (you pay only while it runs)
+  auto_start_machines = true               # wakes on the next request, in a second or two
+  min_machines_running = 0
+
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 50
+
+  [[http_service.checks]]
+    path = "/health"
+    interval = "60s"
+    timeout = "5s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"

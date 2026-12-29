@@ -17,6 +17,11 @@ test('fill-ups fall where the fuel would reach the reserve', () => {
   assert.deepEqual(p.stops.map(s => Math.round(s.along / MI)), [325, 1300, 2275]);
 });
 
+test('missing numbers fall back to a full tank and no reserve, not to nothing', () => {
+  const p = fuelPlan(3000 * MI, { tankGal: 200, mpg: 6.5, fuelPct: undefined, reservePct: '' });
+  assert.equal(Math.round(p.firstMi), 1300); assert.equal(p.stops.length, 2);
+});
+
 test('starting at or below the reserve means fuel right away', () => {
   assert.equal(fuelPlan(500 * MI, { tankGal: 200, mpg: 6.5, fuelPct: 20, reservePct: 25 }).stops[0].along, 0);
 });

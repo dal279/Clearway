@@ -110,6 +110,7 @@ try { var t = JSON.parse(localStorage.getItem('cw.theme') || '"auto"'); document
           <button type="button" class="chip" data-cat="rest" aria-pressed="false">Rest areas</button>
           <button type="button" class="chip" data-cat="food" aria-pressed="false">Food</button>
         </div>
+        <div id="parkedBar" class="parked" hidden></div>
         <p id="findStatus" class="hint" role="status" aria-live="polite"></p>
         <ol id="findList" class="find"></ol>
       </div>
@@ -206,6 +207,11 @@ try { var t = JSON.parse(localStorage.getItem('cw.theme') || '"auto"'); document
           <label class="check small"><input id="speakTurns" type="checkbox" checked> Speak turn directions (2 miles, ½ mile and at the turn on highways)</label>
           <label class="check small"><input id="roadNotes" type="checkbox" checked> Warn about steep grades, sharp curves and railroad crossings</label>
           <label class="check small"><input id="wxCheck" type="checkbox" checked> Check the weather along the route (wind, snow, ice, fog)</label>
+        </div>
+        <div class="set-group">
+          <p class="set-title">Parking reports</p>
+          <label>Parking server <input id="parkingApi" type="url" placeholder="Leave empty to use this site's /api/parking" spellcheck="false" autocomplete="off"></label>
+          <p class="hint">Drivers check in at rest areas and truck stops and rate how busy they are (1 = plenty of room, 5 = packed); everyone sees how many are parked and how full it is. No names or accounts: your phone gets a random id. Check-ins end when you tap Leaving or drive off, and after 14 hours. <span id="parkingNote"></span></p>
         </div>
         <div class="set-group">
           <p class="set-title">Battery</p>

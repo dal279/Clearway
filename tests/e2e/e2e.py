@@ -196,7 +196,10 @@ class Mock:
             if self.scenario == "overpass-down":
                 return js({"remark": "bad"}, 400)
             pts = self.last_route
-            if self.scenario in ("offroute", "closure", "offline", "tolls", "car", "places") and '"amenity"="fuel"' not in data:
+            if self.scenario == "parking" and 'rest_area' in data:              # two rest areas beside the route
+                return js({"elements": [{"type": "way", "id": 7001, "center": {"lat": pts[40][0] + 0.002, "lon": pts[40][1]}, "tags": {"highway": "rest_area", "name": "Delaware Valley Rest Area"}},
+                                        {"type": "node", "id": 7002, "lat": pts[120][0] + 0.002, "lon": pts[120][1], "tags": {"amenity": "parking", "hgv": "designated", "name": "Truck Lot 9"}}]})
+            if self.scenario in ("offroute", "closure", "offline", "tolls", "car", "places", "parking") and '"amenity"="fuel"' not in data:
                 return js({"elements": []})
             if self.scenario.startswith("reroute") and '"amenity"="fuel"' not in data:
                 return js({"elements": [RR_BRIDGE]})
@@ -242,7 +245,7 @@ class Mock:
 
 # ---------- the app, served from a temp copy (with optional offline data) ----------
 sys.path.insert(0, os.path.join(ROOT, "tools"))
-from serve import RangeHandler  # noqa: E402  (the same range-capable server users run)
+from serve import RangeHandler, parking  # noqa: E402  (the same server users run, parking reports included)
 PACK_HITS = []
 
 
@@ -255,6 +258,7 @@ def serve(app_dir):
             if self.path.endswith(".pmtiles") and self.command == "GET":
                 PACK_HITS.append(self.headers.get("Range"))
             return super().send_head()
+    Quiet.parking_store = parking.ParkingStore(":memory:")            # the real parking reports server, fresh for each run
     handler = functools.partial(Quiet, directory=app_dir)
     srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -346,7 +350,7 @@ def run(p, scenario):
         frm.fill("40.0, -75.0"); to.fill("40.0, -74.0")
         page.click("#addStop")
         page.locator("#stopList input").nth(1).fill("40.0, -74.5")
-    elif scenario == "no-route":
+    elif scenario in ("no-route", "parking"):
         frm.fill("40.0, -75.0"); to.fill("40.0, -74.0")
     elif scenario == "places":
         page.locator("details:has(#savedPlaces) > summary").click()
@@ -406,6 +410,55 @@ def run(p, scenario):
             check("No strong wind, snow, ice, storms or fog expected" in wx, "calm weather says so")
         check(any("api.open-meteo.com" in u and "wind_gusts_10m" in u for u in mock.calls), "forecast asked for wind gusts along the route")
     check("gallons of diesel" in page.inner_text("#fuelSummary"), "fuel plan shows how much diesel the trip burns")
+
+    if scenario == "parking":
+        page.click("#findCard .chip[data-cat=parking]")
+        page.wait_for_function("() => document.querySelectorAll('#findList .pk').length === 2 && ![...document.querySelectorAll('#findList .pk')].some(p => p.textContent.includes('Checking'))", timeout=15000)
+        first = page.locator("#findList li").nth(0)
+        check("No one checked in" in first.inner_text() and "Delaware Valley Rest Area" in first.inner_text(), "each rest area shows its parking report (none yet)")
+        loc = mock.last_route[40]
+        ctx.set_geolocation({"latitude": loc[0] + 0.03, "longitude": loc[1]})       # about 2 miles away
+        first.locator(".park").click()
+        check(first.locator(".rate").is_visible() and first.locator(".rate [data-busy]").count() == 5, "I'm parked here asks how busy it is, 1 to 5")
+        first.locator(".rate [data-busy='4']").click()
+        try: page.wait_for_function("() => (document.querySelector('#findList li .pk')?.textContent || '').includes('mi away')", timeout=8000)
+        except Exception: print("  pk:", page.inner_text("#findList li .pk"), "| status:", page.inner_text("#status")); raise
+        check(True, "checking in from miles away is refused, with how far you are")
+        ctx.set_geolocation({"latitude": loc[0] + 0.002, "longitude": loc[1]})      # at the rest area
+        first.locator(".rate [data-busy='4']").click()
+        try: page.wait_for_function("() => /1 driver parked now · Nearly full \\(4\\/5, 1 report/.test((document.querySelector('#findList li .pk')?.textContent || ''))", timeout=8000)
+        except Exception: print("  pk2:", page.inner_text("#findList li .pk"), "| status:", page.inner_text("#status")); raise
+        check(True, "checking in counts you and your rating shows right away")
+        check(page.is_visible("#parkedBar") and "Delaware Valley Rest Area" in page.inner_text("#parkedBar"), "a bar shows where you're checked in")
+        # another driver, another phone, says it's packed
+        page.evaluate("""p => fetch('/api/parking/checkin', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ device: 'second-phone-0123456789', busy: 5, lat: p[0], lng: p[1], place: { id: 'way/7001', name: 'x', lat: p[0], lng: p[1] } }) })""", [loc[0] + 0.002, loc[1]])
+        page.click("#findCard .chip[data-cat=parking]")
+        page.wait_for_function("() => (document.querySelector('#findList li .pk')?.textContent || '').includes('2 drivers parked now')", timeout=8000)
+        txt = page.inner_text("#findList li .pk")
+        print("  report:", txt)
+        check("4.5/5, 2 reports" in txt and page.get_attribute("#findList li .pk", "data-level") == "full", "two drivers: the tally and the average rating, colored as nearly full")
+        check(page.locator("#findList li").nth(1).locator(".pk").inner_text().startswith("🅿 No one checked in"), "the other lot has its own count")
+        page.click("#parkedBar [data-busy='2']")
+        page.wait_for_function("() => document.querySelector('#parkedBar').textContent.includes('Some room')", timeout=8000)
+        check(page.evaluate("JSON.parse(localStorage.getItem('cw.parked')).busy") == 2, "you can update how busy it is while parked")
+        page.click("#parkedBar .leave")
+        page.wait_for_timeout(500)
+        check(page.is_hidden("#parkedBar"), "Leaving checks you out")
+        page.click("#findCard .chip[data-cat=parking]")
+        page.wait_for_function("() => (document.querySelector('#findList li .pk')?.textContent || '').includes('1 driver parked now')", timeout=8000)
+        check(True, "after you leave, only the other driver is counted")
+        # check in again, then drive away: checked out by itself
+        first = page.locator("#findList li").nth(0)
+        first.locator(".park").click(); first.locator(".rate [data-busy='3']").click()
+        page.wait_for_function("() => !!localStorage.getItem('cw.parked') && localStorage.getItem('cw.parked') !== 'null'", timeout=8000)
+        ctx.set_geolocation({"latitude": mock.last_route[160][0], "longitude": mock.last_route[160][1]})
+        page.click("#gpsBtn")
+        page.wait_for_function("() => localStorage.getItem('cw.parked') === 'null'", timeout=10000)
+        check(True, "driving off checks you out by itself")
+        page.click("#stopBtn") if page.is_visible("#stopBtn") else page.click("#dbStop")
+        page.locator("details:has(#parkingApi) > summary").click()
+        check("connected" in page.inner_text("#parkingNote"), "Settings shows the parking server is connected")
+        page.screenshot(path=os.path.join(OUT, "parking.png"))
 
     if scenario == "places":
         last = page.evaluate("clearway.state.stops.at(-1)")
@@ -786,7 +839,7 @@ def run(p, scenario):
 if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)
     with sync_playwright() as p:
-        for s in (sys.argv[1:] or ["short", "long", "overpass-down", "reroute-free", "reroute-via", "no-route", "places", "reroute-here", "offroute", "closure", "offline", "tolls", "car"]):
+        for s in (sys.argv[1:] or ["short", "long", "overpass-down", "reroute-free", "reroute-via", "no-route", "places", "parking", "reroute-here", "offroute", "closure", "offline", "tolls", "car"]):
             run(p, s)
     print(f"\n{'ALL PASSED' if not fails else str(len(fails)) + ' FAILED'}")
     sys.exit(1 if fails else 0)

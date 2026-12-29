@@ -6,7 +6,8 @@ export const FUEL_DEFAULTS = { tankGal: 200, mpg: 6.5, fuelPct: 100, reservePct:
 /** { gallons, cost, rangeMi, firstMi, stops: [{ along }] } — each stop is the last point to fill up before the reserve */
 export function fuelPlan(distanceM, f = FUEL_DEFAULTS) {
   const tank = Math.max(1, +f.tankGal || FUEL_DEFAULTS.tankGal), mpg = Math.max(1, +f.mpg || FUEL_DEFAULTS.mpg);
-  const reserve = Math.min(90, Math.max(0, +f.reservePct || 0)), now = Math.min(100, Math.max(0, +f.fuelPct ?? 100));
+  const num = (v, d) => Number.isFinite(+v) && v !== '' && v != null ? +v : d;
+  const reserve = Math.min(90, Math.max(0, num(f.reservePct, 0))), now = Math.min(100, Math.max(0, num(f.fuelPct, 100)));
   const fullRangeMi = tank * (100 - reserve) / 100 * mpg;           // a full tank down to the reserve
   const firstMi = Math.max(0, tank * (now - reserve) / 100 * mpg);   // what's on board down to the reserve
   const tripMi = distanceM / MI, stops = [];

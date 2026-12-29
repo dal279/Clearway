@@ -107,6 +107,31 @@ python3 tests/e2e/phone.py                            # the same on 5 phone prof
 
 The end-to-end test needs `pip install playwright && playwright install chromium` and Leaflet unpacked into `tests/e2e/vendor/` (`npm pack leaflet@1.9.4 && tar xzf leaflet-1.9.4.tgz -C tests/e2e/vendor`). It runs 10 scenarios: tolls and route choices, the native car-screen feed (with a fake native app), offline, closures, rerouting, off-route, plus a 3-stop trip with suggestions, warnings, popups, GPX, the copied summary and the drive simulation. It also covers a cross-country trip with offline data, federal records, live checks outside the offline states, the hours-of-service plan and truck stops, and a dead map server.
 
+## API keys and services
+
+Clearway runs with **no keys at all**, but some of what it uses is a free public service meant for testing, not for an app with many drivers.
+
+| What | Key? | Free tier | Before many drivers use it |
+|---|---|---|---|
+| **HERE** (truck routing, live closures, address search) | Yes, in Settings | A free monthly allowance per service, then pay per use; without a card on file the account is limited to 1,000 requests a day (check developer.here.com/pricing, it changes) | The one key that matters: real truck routing around height, weight and hazmat limits. Without it the app falls back to car routing plus its own checks. |
+| OpenRouteService (truck routing, backup) | Optional, in Settings | 2,000 routes a day, 40 a minute | Fine as a backup. |
+| OSRM demo server (car routing when there's no key) | No | Demo only, no guarantees | Don't rely on it: get a HERE key, or run your own OSRM. |
+| OpenStreetMap map tiles (tile.openstreetmap.org) | No | Light use only (their tile policy) | Heavy use isn't allowed. Use the offline map pack (`tools/build_map_pack.py`, hosted with the app) or a tile provider with a key (MapTiler, Stadia, Protomaps). |
+| Overpass (bridge heights, weight limits, truck bans, grades, rest areas) | No | Shared public servers | Build the offline state data (`tools/build_osm_data.py`) so most checks never call Overpass; run your own Overpass for many users. |
+| Photon / Nominatim (address search without HERE) | No | Light use only | With a HERE key, search uses HERE instead. |
+| Open-Meteo, National Weather Service (weather along the route) | No | Free; Open-Meteo is free for non-commercial use | Open-Meteo has a paid plan for commercial apps. |
+| **Parking reports** (this repo's `server/parking.py`) | No | You host it | GitHub Pages can't run it: see below. |
+
+Keys are typed into the app's Settings and stay in that browser; they're never in the code or the repo.
+
+## Parking reports server
+
+Drivers check in at rest areas, truck parking and truck stops ("I'm parked here") and rate how busy it is from 1 (plenty of room) to 5 (packed). Everyone sees, for each place, how many Clearway drivers are parked there now and the recent busy rating (newer reports count more; reports older than 3 hours don't count). No accounts or names: each phone gets a random id. You have to be within about a mile of a place to check in; a check-in ends when you tap Leaving, when you drive more than 2 miles away, or after 14 hours.
+
+- **Testing:** `python3 tools/serve.py` already includes it at `/api/parking` (kept in memory; add `--parking-db parking.db` to keep reports).
+- **For real:** the app on GitHub Pages is static, so the parking server needs a host that runs Python: any small VPS, Fly.io, Render or Railway. `python3 server/parking.py --port 8080 --db parking.db --origin https://dal279.github.io` (or the Dockerfile in `server/`). Then put its address in the app under Settings → Parking reports, or set it as the default in `js/parking.js`.
+- It's one Python file with no dependencies, SQLite for storage, and rate limits per phone and per address.
+
 ## Known limits (read these before trusting it on the road)
 
 - **Map data is incomplete and can be wrong.** Posted signs always win. Treat every warning list as one input.
@@ -170,6 +195,12 @@ Not there yet, roughly in order of value:
    state truck networks (STAA), hazmat tunnel categories, IFTA miles-by-state report.
 
 ## Changelog
+
+### 0.12 — parking reports, bug fixes
+- **Parking reports from other drivers.** "I'm parked here" on every rest area, truck parking lot and truck stop in Find along the route, with a 1–5 busy rating (5 = packed). Each place shows how many drivers are checked in now and the recent average, colored green to red. Update your rating while parked; Leaving (or driving off) checks you out. Server in `server/parking.py`; see "Parking reports server".
+- **Fixed: turn directions weren't spoken while a warning was on screen** (within 2 miles of a low bridge, a grade or a crossing), so an exit right next to a warning could go unannounced. Turns are now always spoken; a warning can cut off a turn prompt, and a turn prompt waits for a warning to finish instead of cutting it off.
+- **Fixed:** the fuel plan showed no fill-ups at all if a fuel setting was missing.
+- **Added a README section on API keys and services**: which free services are fine for testing only, and what to switch to before many drivers use it.
 
 ### 0.11 — battery
 - **Battery saver while driving.** Hides the map and shows big directions on a black screen (black pixels use no power on OLED phones), and downloads no map pieces. GPS, voice, turn prompts and every warning keep working. It turns on by itself when the battery drops to 20% and isn't charging (where the browser reports battery level, e.g. Android Chrome), can be set to Always or Off in Settings → Battery, and the 🔋 button on the drive bar switches it any time.

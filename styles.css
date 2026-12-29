@@ -284,3 +284,18 @@ body.saver .leaflet-control-container{display:none}
 @media (max-width:400px){ #dbSaver{min-width:46px;padding:0 4px} }
 body.saver #dbFind{background:#111;color:#fff;border-color:#333}
 body.saver #speedBox .now{background:#111;color:#fff;box-shadow:none;border:1px solid #333} body.saver #speedBox .now small{color:#aaa}
+
+/* parking reports */
+.find li .pk{grid-column:1/-1;margin:2px 0 0;font-size:14px;color:var(--muted)}
+.find li .pk[data-level="low"]{color:var(--ok)} .find li .pk[data-level="mid"]{color:var(--amber)}
+.find li .pk[data-level="high"],.find li .pk[data-level="full"]{color:var(--red);font-weight:600}
+.pk-acts{grid-column:1/-1;display:flex;flex-direction:column;gap:6px}
+.pk-acts .park{align-self:flex-start;width:auto}
+.rate{display:flex;flex-direction:column;gap:4px} .rate span{font-weight:600;font-size:14px} .rate small{color:var(--muted)}
+.busy-row{display:grid;grid-template-columns:repeat(5,minmax(44px,1fr));gap:6px}
+.busy-row button{min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--surface);color:var(--ink);font:700 18px Barlow,sans-serif;cursor:pointer}
+.busy-row button[data-busy="1"]{border-bottom:3px solid #46c25a} .busy-row button[data-busy="2"]{border-bottom:3px solid #9bc53d}
+.busy-row button[data-busy="3"]{border-bottom:3px solid #f5a524} .busy-row button[data-busy="4"]{border-bottom:3px solid #ef6c2f} .busy-row button[data-busy="5"]{border-bottom:3px solid #e5484d}
+.busy-row button[aria-pressed="true"]{background:var(--on);border-color:var(--amber)}
+.parked{display:flex;flex-direction:column;gap:8px;margin:10px 0 0;padding:10px 12px;border-radius:10px;background:var(--surface-2);border-left:3px solid var(--blue)}
+.parked p{margin:0;font-size:14px} .parked .leave{align-self:flex-start;width:auto}

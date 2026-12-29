@@ -1,3 +1,4 @@
+import { BUSY, NEAR_M, parkable, apiBase, deviceId, statusText, busyLevel, parkingStatus, myCheckin, checkIn, checkOut } from './parking.js';
 import { samePlace, withPlace, updatePlace } from './places.js';
 import { fuelPlan, fuelWindow, FUEL_DEFAULTS } from './fuel.js';
 import { weatherAlong } from './weather.js';
@@ -5,7 +6,7 @@ import { roadNotes, noteText } from './roadnotes.js';
 /* Clearway — the page: map, trip form, warnings, trip plan, drive mode.
    All checking logic lives in the other modules and is covered by tests/; this file wires it to the page. */
 import { IN, MI, FT, esc, ftIn, tons, lbs, miles, hhmm, plural, sleep, truckSpec } from './units.js';
-import { prepRoute, pointAt, snap, simplify } from './geo.js';
+import { prepRoute, pointAt, snap, simplify, hav } from './geo.js';
 import { analyze, classify, VERDICT, hazSign, hazMargin, limitsOf, exceeds } from './restrictions.js';
 import { geocode, suggest, reverseGeocode, encodeTrip, decodeTrip, routeHERE, routeHEREAll, routeORS, routeOSRMAll, routeOSRMLegs, stitch, hereHazards, closuresAlong, hereIncidents, fetchRestrictions, overpass } from './services.js';
 import { fedData, fedAlongRoute, fedConcern, fedLabel, fedSignCls, fedPopup, FED_KIND, CONCERN, SEVERE, fedCategory } from './federal.js';
@@ -822,9 +823,19 @@ function speakTurn(step, along, speedMps) {
   if (!st || D.spoken.has(`t${idx}${st.key}`)) return;
   D.spoken.add(`t${idx}${st.key}`);
   const t = spokenText(step.text);
-  say(st.lead ? `${st.lead} ${t.charAt(0).toLowerCase()}${t.slice(1)}` : t);
+  say(st.lead ? `${st.lead} ${t.charAt(0).toLowerCase()}${t.slice(1)}` : t, 1);
 }
-function say(text) { try { speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(text)); } catch {} }
+/** Speak. Warnings (priority 2) cut off a turn prompt (priority 1); a turn prompt waits for a warning to finish. */
+let speaking = null;
+function say(text, prio = 2) {
+  try {
+    if (speaking && speechSynthesis.speaking && speaking.prio < prio) speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.prio = prio; u.onend = u.onerror = () => { if (speaking === u) speaking = null; };
+    speaking = u;
+    speechSynthesis.speak(u);
+  } catch {}
+}
 function banner(html, cls = '') {
   const b = $('#banner');
   if (b._html === html && b.className === cls) return;               // same text as a second ago: don't repaint
@@ -917,8 +928,8 @@ function tick(along, p, where = 'on', speedMps = null) {
     const exitTag = step?.exit ? `<span class="exitsign">EXIT ${esc(step.exit)}</span>` : '';
     const near = noteAhead(along), small = near ? `📝 ${near.label}: ${near.note}` : hosLine.replace(/^ · /, '');
     banner(`<span class="turn">${arrow}<span>${exitTag}${toStep}<small>${esc(small)}</small></span></span>`);
-    speakTurn(step, along, speedMps ?? limit);
   }
+  speakTurn(step, along, speedMps ?? limit);                         // turns are spoken even while a warning is on screen
   const car = carPayload({ ...carMsg, alert: carWarn });
   sendToCar(car);
   $('#dbEta').textContent = new Date(car.etaMs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -1037,6 +1048,8 @@ function onFix(p, accuracy = 0, speedMps = null) {
   const D = state.drive; if (!D) return;
   if (D.rerouting) { showMe(p); return; }
   D.lastP = p;
+  const pk = parkedHere();                                            // drove off from where you were parked: check out
+  if (pk && hav(p, [pk.lat, pk.lng]) > 2 * NEAR_M) leaveParking({ quiet: true });
   const s = snap(state.route, p);
   const where = D.off.update({ offBy: s.d, accuracy });
   if (where === 'on') D.lastAlong = s.along;
@@ -1405,16 +1418,94 @@ function renderFound(list, label, from, win = null) {
   const span = !win ? 'in the next 150 miles' : win.fromAlong < MI ? `in the first ${Math.round(win.aheadM / MI)} miles` : `between mile ${Math.round(win.fromAlong / MI)} and mile ${Math.round((win.fromAlong + win.aheadM) / MI)}`;
   $('#findStatus').textContent = list.length ? `${plural(list.length, 'place')} near the route ${win ? span : from ? 'ahead' : ''}, in the order you'll reach them.`.replace(/ ,/, ',')
     : `No ${label.toLowerCase()} found near the route ${span}.`;
+  const parkItems = [];
   $('#findList').replaceChildren(...list.map(p => {
     const li = document.createElement('li');
     const inMi = Math.max(0, p.along - (state.drive?.lastAlong || 0));
-    li.innerHTML = `<div><b>${esc(p.name)}</b><span>${esc(p.kind)} · in ${miles(inMi)} mi · ${p.off < 160 ? 'on the route' : miles(p.off) + ' mi off the route'}</span></div><div class="acts"><button type="button" class="show">Show</button><button type="button" class="add">Add stop</button></div>`;
+    const pk = parkable(p);
+    li.innerHTML = `<div><b>${esc(p.name)}</b><span>${esc(p.kind)} · in ${miles(inMi)} mi · ${p.off < 160 ? 'on the route' : miles(p.off) + ' mi off the route'}</span></div><div class="acts"><button type="button" class="show">Show</button><button type="button" class="add">Add stop</button></div>`
+      + (pk ? `<p class="pk" data-level="none">🅿 Checking parking reports…</p><div class="pk-acts"><button type="button" class="ghost small park">🅿 I'm parked here</button>
+        <div class="rate" hidden><span>How busy is it?</span><div class="busy-row" role="group" aria-label="How busy is ${esc(p.name)}, 1 plenty of room to 5 packed">${[1, 2, 3, 4, 5].map(n => `<button type="button" data-busy="${n}" title="${BUSY[n]}">${n}</button>`).join('')}</div><small>1 = plenty of room · 5 = packed</small></div></div>` : '');
     const mk = L.marker([p.lat, p.lng], { icon: poiIcon, title: p.name }).bindPopup(`<b>${esc(p.name)}</b><br>${esc(p.kind)} · in ${miles(inMi)} mi`).addTo(layers.find);
+    if (pk) {
+      parkItems.push({ p, li, mk });
+      li.querySelector('.park').addEventListener('click', () => { const r = li.querySelector('.rate'); r.hidden = !r.hidden; });
+      li.querySelectorAll('.rate [data-busy]').forEach(b => b.addEventListener('click', () => parkAt(p, +b.dataset.busy, li)));
+    }
     li.querySelector('.show').addEventListener('click', () => { document.body.classList.remove('finding'); map.setView([p.lat, p.lng], 15); mk.openPopup(); });
     li.querySelector('.add').addEventListener('click', () => addStopAt(p));
     return li;
   }));
+  showParking(parkItems);
 }
+/* ---------- parking reports: who's parked where, and how busy it is ---------- */
+const parkBase = () => apiBase(store.get('cw.parkingApi', ''), location.origin);
+const myDevice = () => deviceId(store);
+$('#parkingApi').value = store.get('cw.parkingApi', '');
+$('#parkingApi').addEventListener('change', e => { store.set('cw.parkingApi', e.target.value.trim()); state.parkingDown = false; syncParked(); });
+
+function parkedHere() { const p = store.get('cw.parked', null); return p && p.expires > Date.now() / 1000 ? p : null; }
+function renderParkedBar() {
+  const p = parkedHere(), bar = $('#parkedBar');
+  bar.hidden = !p;
+  if (!p) return;
+  bar.innerHTML = `<p>🅿 You're checked in at <b>${esc(p.name)}</b>${p.busy ? ` · you said: ${esc(BUSY[p.busy])}` : ''}</p>
+    <div class="busy-row" role="group" aria-label="Update how busy it is">${[1, 2, 3, 4, 5].map(n => `<button type="button" data-busy="${n}" aria-pressed="${p.busy === n}" title="${BUSY[n]}">${n}</button>`).join('')}</div>
+    <button type="button" class="ghost small leave">Leaving</button>`;
+  bar.querySelectorAll('[data-busy]').forEach(b => b.addEventListener('click', () => parkAt(p, +b.dataset.busy)));
+  bar.querySelector('.leave').addEventListener('click', () => leaveParking());
+}
+/** Where the phone is now (the GPS fix while driving, otherwise ask once) */
+function hereNow() {
+  if (state.drive?.lastP) return Promise.resolve(state.drive.lastP);
+  return new Promise((ok, no) => navigator.geolocation ? navigator.geolocation.getCurrentPosition(p => ok([p.coords.latitude, p.coords.longitude]), e => no(new Error(e.code === 1 ? 'Location is off for this site, so Clearway can\'t tell you\'re there.' : 'Couldn\'t get your location.')), { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }) : no(new Error('No location on this device.')));
+}
+async function parkAt(place, busy, li = null) {
+  const say1 = t => { if (li) li.querySelector('.pk').textContent = t; else setStatus(t); };
+  try {
+    const at = await hereNow();
+    const far = hav(at, [place.lat, place.lng]);
+    if (far > NEAR_M) throw new Error(`You need to be at ${place.name} to check in (you're ${miles(far)} mi away).`);
+    const out = await checkIn(parkBase(), { device: myDevice(), place, busy, lat: at[0], lng: at[1] });
+    store.set('cw.parked', { id: place.id, name: place.name, lat: place.lat, lng: place.lng, busy, expires: out.expiresAt });
+    renderParkedBar();
+    if (li) { li.querySelector('.pk').textContent = statusText(out.status); li.querySelector('.pk').dataset.level = busyLevel(out.status); li.querySelector('.rate').hidden = true; }
+    setStatus(`Checked in at ${place.name}: ${BUSY[busy].toLowerCase()}. Thanks, other drivers will see it.`);
+  } catch (e) { say1(e.message); }
+}
+async function leaveParking({ quiet = false } = {}) {
+  const p = parkedHere();
+  store.set('cw.parked', null); renderParkedBar();
+  try { await checkOut(parkBase(), myDevice()); if (!quiet && p) setStatus(`Checked out of ${p.name}.`); } catch { /* it expires on its own */ }
+}
+/** Ask the server what this phone is checked in to (it may have expired or been moved) */
+async function syncParked() {
+  try {
+    const c = await myCheckin(parkBase(), myDevice());
+    state.parkingDown = false; $('#parkingNote').textContent = 'Parking server: connected.';
+    store.set('cw.parked', c ? { id: c.place, name: c.name, lat: c.lat, lng: c.lng, busy: c.busy, expires: c.expires } : null);
+  } catch (e) { state.parkingDown = true; $('#parkingNote').textContent = `Parking server: not reachable (${e.message}).`; }
+  renderParkedBar();
+}
+/** Fill in "N parked · how busy" for the parkable places in a find list */
+async function showParking(items) {
+  if (!items.length) return;
+  try {
+    const st = await parkingStatus(parkBase(), items.map(x => x.p.id));
+    state.parkingDown = false;
+    for (const { p, li, mk } of items) {
+      const line = li.querySelector('.pk'), s = st[p.id];
+      line.textContent = statusText(s); line.dataset.level = busyLevel(s);
+      mk.setPopupContent(`<b>${esc(p.name)}</b><br>${esc(p.kind)}<br>${esc(statusText(s))}`);
+    }
+  } catch (e) {
+    state.parkingDown = true;
+    for (const { li } of items) { li.querySelector('.pk').textContent = '🅿 Parking reports unavailable (no parking server set up; see Settings → Parking reports).'; li.querySelector('.park').hidden = true; }
+  }
+}
+renderParkedBar();
+syncParked();
+
 /** Add a found place as the next stop: while driving, replan from here; otherwise put it before the destination */
 function addStopAt(p) {
   const stop = { lat: p.lat, lng: p.lng, label: p.name };

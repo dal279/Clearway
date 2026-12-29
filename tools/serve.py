@@ -3,10 +3,28 @@
 
 Like `python3 -m http.server`, plus HTTP range requests, which the offline map pack (.pmtiles) needs:
 the app reads just the pieces of the pack it needs instead of the whole file."""
-import argparse, functools, http.server, os, re
+import argparse, functools, http.server, os, re, sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "server"))
+import parking  # noqa: E402  (parking reports API, served at /api/parking for local testing)
 
 
-class RangeHandler(http.server.SimpleHTTPRequestHandler):
+class RangeHandler(parking.ApiMixin, http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if not self._api("GET"):
+            super().do_GET()
+
+    def do_HEAD(self):
+        super().do_HEAD()
+
+    def do_POST(self):
+        if not self._api("POST"):
+            self.send_error(405)
+
+    def do_OPTIONS(self):
+        if not self._api("OPTIONS"):
+            self.send_error(405)
+
     extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map,
                       ".js": "text/javascript", ".webmanifest": "application/manifest+json", ".pmtiles": "application/octet-stream"}
 
@@ -113,7 +131,9 @@ def main():
     a.add_argument("--dir", default=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     a.add_argument("--lan", action="store_true", help="also serve to phones on the same Wi-Fi (http: GPS won't work there)")
     a.add_argument("--tunnel", action="store_true", help="make a temporary https:// link for testing on a phone (needs cloudflared)")
+    a.add_argument("--parking-db", default=":memory:", help="where to keep parking reports (default: in memory, gone when the server stops)")
     o = a.parse_args()
+    RangeHandler.parking_store = parking.ParkingStore(o.parking_db)
     handler = functools.partial(RangeHandler, directory=o.dir)
     host = "" if (o.lan or o.tunnel) else "127.0.0.1"
     srv = http.server.ThreadingHTTPServer((host, o.port), handler)

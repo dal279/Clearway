@@ -1,4 +1,7 @@
 import { NOTE_SELECTORS } from './roadnotes.js';
+import { CONTROL_SELECTORS } from './controls.js';
+import { LANE_SELECTORS, osrmLanes } from './lanes.js';
+import { trafficSpans } from './traffic.js';
 /* Network services: address search, routing (HERE truck → OpenRouteService truck → OSRM car) and Overpass.
    Every function takes what it needs as arguments; nothing here touches the page. */
 import { sleep } from './units.js';
@@ -219,17 +222,18 @@ export function hereTolls(route) {
 }
 
 /** HERE truck routes, best first. alternatives: how many more to ask for (only for a plain A→B trip). */
-export async function routeHEREAll(stops, spec, key, avoid = [], { departureTime, alternatives = 0, avoidTolls = false } = {}) {
+export async function routeHEREAll(stops, spec, key, avoid = [], { departureTime, alternatives = 0, avoidTolls = false, course = null } = {}) {
   const p = new URLSearchParams({
-    transportMode: 'truck', origin: `${stops[0].lat},${stops[0].lng}`, destination: `${stops.at(-1).lat},${stops.at(-1).lng}`,
-    return: 'polyline,summary,actions,instructions,tolls', spans: 'notices,maxSpeed', currency: 'USD', 'tolls[summaries]': 'total',
+    // origin course: the way the truck faces, so a new route from a moving truck goes forward
+    transportMode: 'truck', origin: `${stops[0].lat},${stops[0].lng}${course != null ? `;course=${Math.round(course) % 360}` : ''}`, destination: `${stops.at(-1).lat},${stops.at(-1).lng}`,
+    return: 'polyline,summary,actions,instructions,tolls', spans: 'notices,maxSpeed,dynamicSpeedInfo', currency: 'USD', 'tolls[summaries]': 'total',
     'vehicle[height]': Math.ceil(spec.heightM * 100),            // centimeters
     'vehicle[width]': Math.ceil(spec.widthM * 100),
     'vehicle[length]': Math.ceil(spec.lengthM * 100),
     'vehicle[grossWeight]': Math.round(spec.grossKg),            // kilograms
     'vehicle[weightPerAxle]': Math.round(spec.axleKg),
     'vehicle[axleCount]': spec.axles || 5,                        // toll prices depend on it
-    'avoid[features]': avoidTolls ? 'ferry,carShuttleTrain,tollRoad' : 'ferry,carShuttleTrain'   // roads only: no boats or car trains
+    'avoid[features]': avoidTolls ? 'ferry,carShuttleTrain,uTurns,difficultTurns,tollRoad' : 'ferry,carShuttleTrain,uTurns,difficultTurns'   // roads only, and no U-turns or tight turns unless there's no other way
   });
   for (const s of stops.slice(1, -1)) p.append('via', `${s.lat},${s.lng}`);
   if (spec.hazmat) p.set('vehicle[shippedHazardousGoods]', 'other');
@@ -247,20 +251,23 @@ export async function routeHEREAll(stops, spec, key, avoid = [], { departureTime
 }
 
 function parseHERE(route, alt = 0, avoidTolls = false) {
-  const coords = [], steps = [], notices = [], legs = [], speeds = []; let duration = 0, ferry = false;
+  const coords = [], steps = [], notices = [], legs = [], speeds = [], traffic = []; let duration = 0, baseDuration = 0, ferry = false;
   for (const s of route.sections) {
     if (s.type === 'ferry' || s.transport?.mode === 'ferry' || s.transport?.mode === 'carShuttleTrain') ferry = true;
     const base = coords.length ? coords.length - 1 : 0, pts = decodeFlexPolyline(s.polyline);
     coords.push(...(coords.length ? pts.slice(1) : pts));
     legs.push(coords.length - 1);
     duration += s.summary?.duration || 0;
+    baseDuration += s.summary?.baseDuration ?? s.summary?.duration ?? 0;
     for (const act of s.actions || []) steps.push({ text: act.instruction || act.action, dist: act.length, dur: act.duration, idx: base + (act.offset || 0), man: manHERE(act) });
     speeds.push(...speedSpans(s.spans, base));
+    traffic.push(...trafficSpans(s.spans, base));
     const where = {};                                             // notice index → first polyline point it applies to
     for (const sp of s.spans || []) for (const n of sp.notices || []) if (where[n] == null) where[n] = sp.offset;
     (s.notices || []).forEach((n, i) => notices.push({ ...n, idx: base + (where[i] ?? 0) }));
   }
-  return { engine: 'here', coords, steps, duration, notices, legs, ferry, alt, tolls: hereTolls(route), avoidTolls, speeds };
+  return { engine: 'here', coords, steps, duration, notices, legs, ferry, alt, tolls: hereTolls(route), avoidTolls, speeds,
+           traffic, baseDuration: traffic.length ? baseDuration : null };
 }
 /** HERE's critical notices → Clearway warnings (the route must already have .cum) */
 export function hereHazards(R) {
@@ -303,16 +310,16 @@ export function stitch(legs) {
   return { engine: legs[0].engine, coords, steps, duration, legLocs, ferry, alt: legs.map(r => r.alt || 0).join('-') };
 }
 
-export async function routeOSRMAll(stops, alternatives = true) {
+export async function routeOSRMAll(stops, alternatives = true, { course = null } = {}) {
   const alt = alternatives && stops.length === 2 && !stops.some(s => s.via) ? '&alternatives=2' : '';
   // through-points (s.via) bend the route without being stops: no leg ends, no "arrive" there
   const wp = stops.some(s => s.via) ? '&waypoints=' + stops.map((s, i) => s.via ? null : i).filter(i => i != null).join(';') : '';
-  const r = await fetch(`https://router.project-osrm.org/route/v1/driving/${stops.map(s => `${s.lng},${s.lat}`).join(';')}?overview=full&geometries=geojson&steps=true${alt}${wp}`);
+  const r = await fetch(`https://router.project-osrm.org/route/v1/driving/${stops.map(s => `${s.lng},${s.lat}`).join(';')}?overview=full&geometries=geojson&steps=true${alt}${wp}${course != null ? '&bearings=' + [`${Math.round(course) % 360},60`, ...stops.slice(1).map(() => '')].join(';') : ''}`);
   const j = await r.json().catch(() => ({}));
   if (j.code !== 'Ok') throw new Error('Routing failed: ' + (j.message || j.code || r.status));
   return j.routes.map((rt, i) => {
     const coords = rt.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
-    const steps = rt.legs.flatMap(l => l.steps).map(s => ({ text: osrmText(s), dist: s.distance, dur: s.duration, loc: [s.maneuver.location[1], s.maneuver.location[0]], man: manOSRM(s.maneuver), road: (s.ref || '').split(';')[0] || s.name || '', ...signOf(s) }));
+    const steps = rt.legs.flatMap(l => l.steps).map(s => ({ text: osrmText(s), dist: s.distance, dur: s.duration, loc: [s.maneuver.location[1], s.maneuver.location[0]], man: manOSRM(s.maneuver), road: (s.ref || '').split(';')[0] || s.name || '', lanes: osrmLanes(s), ...signOf(s) }));
     if (steps.at(-1)?.man === 'arrive') steps.at(-1).text = 'Arrive at your destination';
     return { engine: 'osrm', coords, steps, duration: rt.duration, alt: i, legLocs: rt.legs.map(l => l.steps.at(-1).maneuver.location),
              ferry: rt.legs.some(l => l.steps.some(s => s.mode === 'ferry' || s.mode === 'train')) };
@@ -372,7 +379,7 @@ export const ROUTE_SELECTORS = ['way["maxheight"]', 'way["maxheight:physical"]',
 export async function fetchRestrictions(route, onProgress = () => {}) {
   const pts = simplify(route.coords, 8), found = new Map(), N = 180;
   const chunks = []; for (let i = 0; i < pts.length - 1; i += N) chunks.push(pts.slice(i, i + N + 1));
-  const sel = [...ROUTE_SELECTORS, ...NOTE_SELECTORS].map(s => s.replace(/^way/, 'way.w').replace(/^node/, 'node.n')).join(';');
+  const sel = [...ROUTE_SELECTORS, ...NOTE_SELECTORS, ...CONTROL_SELECTORS, ...LANE_SELECTORS].map(s => s.replace(/^way/, 'way.w').replace(/^node/, 'node.n')).join(';');
   for (let k = 0; k < chunks.length; k++) {
     onProgress(k + 1, chunks.length);
     const line = chunks[k].map(([la, ln]) => la.toFixed(5) + ',' + ln.toFixed(5)).join(',');

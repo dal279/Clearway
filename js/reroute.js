@@ -87,13 +87,16 @@ export async function passableRoute({ candidates, evaluate, reroute = null, maxR
 export function offRouteMonitor({ limitM = 60, fixes = 3, maxAccuracyM = 100, cooldownMs = 30000 } = {}) {
   let count = 0, last = -Infinity;
   return {
-    update({ offBy, accuracy = 0, t = Date.now() }) {
+    /** away: the truck is heading away from the route (wrong turn), so fewer fixes are needed to be sure */
+    update({ offBy, accuracy = 0, t = Date.now(), away = false }) {
       if (accuracy > maxAccuracyM) return 'unsure';
       const off = offBy > Math.max(limitM, accuracy * 1.5);
       count = off ? count + 1 : 0;
       if (!off) return 'on';
-      return count >= fixes && t - last >= cooldownMs ? 'off' : 'maybe';
+      return count >= (away ? Math.min(2, fixes) : fixes) && t - last >= cooldownMs ? 'off' : 'maybe';
     },
+    /** a reroute failed: try again sooner than the normal cooldown */
+    retrySoon(t = Date.now(), inMs = 10000) { last = t - cooldownMs + inMs; count = 0; },
     rerouted(t = Date.now()) { last = t; count = 0; }
   };
 }

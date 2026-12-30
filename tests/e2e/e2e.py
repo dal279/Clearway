@@ -102,6 +102,12 @@ def here_multi(routes, speed=25.0):
                "actions": [{"action": "depart", "instruction": "Head east", "offset": 0, "length": round(d), "duration": round(d / speed)},
                            {"action": "arrive", "instruction": "Arrive", "offset": len(pts) - 1, "length": 0, "duration": 0}],
                "spans": [{"offset": 0, "maxSpeed": 24.58}, {"offset": len(pts) // 3, "maxSpeed": 29.06}], "notices": [], "tolls": []}
+        if r.get("traffic"):                                              # live traffic: a jam from 10% to 30% of the way, 9 minutes lost
+            n = len(pts)
+            sec["summary"]["baseDuration"] = sec["summary"]["duration"] - 540
+            sec["spans"] = [{"offset": 0, "maxSpeed": 24.58, "dynamicSpeedInfo": {"trafficSpeed": 24, "baseSpeed": 25}},
+                            {"offset": n // 10, "maxSpeed": 24.58, "dynamicSpeedInfo": {"trafficSpeed": 5, "baseSpeed": 25}},
+                            {"offset": 3 * n // 10, "maxSpeed": 24.58, "dynamicSpeedInfo": {"trafficSpeed": 24, "baseSpeed": 25}}]
         if r.get("toll"):
             sec["tolls"] = [{"fares": [{"price": {"value": r["toll"] + 3}}, {"price": {"value": r["toll"]}}]}]   # cash, then cheaper E-ZPass
             sec["summary"]["tolls"] = {"total": {"type": "value", "currency": "USD", "value": r["toll"]}}
@@ -167,7 +173,7 @@ class Mock:
             return js({"results": [CLOSURE] if self.closure else []})
         if host == "router.hereapi.com" and self.scenario in ("tolls", "car"):
             q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
-            o, d = [list(map(float, q[k][0].split(","))) for k in ("origin", "destination")]
+            o, d = [list(map(float, q[k][0].split(";")[0].split(","))) for k in ("origin", "destination")]
             straight, middle, north = line([o, d]), line([o, [40.12, -74.5], d]), line([o, RR_VIA, d])
             feats = q.get("avoid[features]", [""])[0]
             if "avoid[areas]" in q:
@@ -175,12 +181,12 @@ class Mock:
             elif "tollRoad" in feats:
                 routes = [{"pts": north}] if self.tollfree else [{"pts": straight, "toll": 18.5, "violated": True, "restricted": self.restricted}]
             else:
-                routes = [{"pts": straight, "toll": 18.5, "restricted": self.restricted}, {"pts": middle, "toll": 6.25, "restricted": self.restricted}][:1 + int(q.get("alternatives", ["0"])[0])]
+                routes = [{"pts": straight, "toll": 18.5, "restricted": self.restricted, "traffic": self.scenario == "car"}, {"pts": middle, "toll": 6.25, "restricted": self.restricted}][:1 + int(q.get("alternatives", ["0"])[0])]
             self.last_route = routes[0]["pts"]
             return js(here_multi(routes))
         if host.endswith("hereapi.com") and self.scenario in ("reroute-here", "closure"):
             q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
-            o, d = [list(map(float, q[k][0].split(","))) for k in ("origin", "destination")]
+            o, d = [list(map(float, q[k][0].split(";")[0].split(","))) for k in ("origin", "destination")]
             detour = "avoid[areas]" in q or (self.here_knows and self.closure and q.get("departureTime") != ["any"])
             pts = line([o, RR_VIA, d]) if detour else line([o, d])
             self.last_route = pts
@@ -217,7 +223,11 @@ class Mock:
                                         way_on(pts, 140, 503, {"highway": "primary", "maxweight": "40", "bridge": "yes"}),
                                         {"type": "way", "id": 504, "tags": {"highway": "primary", "incline": "7%", "name": "Watchung Grade"},
                                          "geometry": [{"lat": a, "lon": b} for a, b in pts[110:124]]},
-                                        {"type": "node", "id": 505, "lat": pts[330][0], "lon": pts[330][1], "tags": {"railway": "level_crossing"}}]})
+                                        {"type": "node", "id": 505, "lat": pts[330][0], "lon": pts[330][1], "tags": {"railway": "level_crossing"}},
+                                        {"type": "node", "id": 506, "lat": pts[360][0], "lon": pts[360][1], "tags": {"highway": "traffic_signals"}},
+                                        {"type": "node", "id": 507, "lat": pts[385][0], "lon": pts[385][1], "tags": {"highway": "stop"}},
+                                        {"type": "way", "id": 508, "tags": {"highway": "primary", "oneway": "yes", "turn:lanes": "left|through|through"},     # lanes before the left turn
+                                         "geometry": [{"lat": a, "lon": b} for a, b in pts[92:100]]}]})
             if self.scenario == "no-route":                                   # every way the free router finds crosses a no-trucks road
                 pts = self.last_route
                 return js({"elements": [way_on(pts, len(pts) // 2, 901, {"highway": "secondary", "hgv": "no", "name": "Ferry Street"})]})
@@ -256,8 +266,9 @@ def fake_here_upstream(url, timeout=25):
     """What HERE answers the Clearway server (the real server code runs; only HERE itself is faked)"""
     SERVER_KEY_CALLS.append(url)
     u = urllib.parse.urlparse(url); q = urllib.parse.parse_qs(u.query)
+    if u.hostname == "router.hereapi.com" and "destination" not in q: print("  fake HERE got:", url[:300])
     if u.hostname == "router.hereapi.com":
-        o, d = [list(map(float, q[k][0].split(","))) for k in ("origin", "destination")]
+        o, d = [list(map(float, q[k][0].split(";")[0].split(","))) for k in ("origin", "destination")]
         return 200, json.dumps(here_route(line([o, d]))).encode()
     if u.hostname == "data.traffic.hereapi.com":
         return 200, b'{"results": []}'
@@ -527,8 +538,8 @@ def run(p, scenario):
         page.click("#dbSaver")
         page.wait_for_timeout(200)
         check(not page.evaluate("document.body.classList.contains('saver')") and page.evaluate("getComputedStyle(document.querySelector('#map')).visibility") == "visible", "🔋 brings the map back")
-        c = page.evaluate("[clearway.map.getCenter().lat, clearway.map.getCenter().lng]")
-        check(abs(c[0] - close[0]) < 0.001 and abs(c[1] - close[1]) < 0.001, "the map comes back centered on the truck")
+        pt = page.evaluate(f"(() => {{ const p = clearway.map.latLngToContainerPoint([{close[0]}, {close[1]}]), s = clearway.map.getSize(); return [p.x / s.x, p.y / s.y]; }})()")
+        check(0.2 < pt[0] < 0.8 and 0.2 < pt[1] < 0.8, f"the map comes back following the truck (truck at {pt[0]:.2f}, {pt[1]:.2f} of the screen)")
         page.click("#dbSaver"); page.wait_for_timeout(100)
         check(page.evaluate("document.body.classList.contains('saver')"), "and 🔋 turns battery saver back on")
         page.screenshot(path=os.path.join(OUT, "saver.png"))
@@ -545,6 +556,11 @@ def run(p, scenario):
         check("Inside your buffer" in haz and "Local deliveries only" in haz, "tight-height and local-deliveries warnings listed")
         check("40 T" not in haz, "a weight limit the truck is under isn't listed")
         check(page.inner_text("#sumRisk") == "2", "summary counts 2 warnings")
+        check(page.locator("#gpsBtn.start").is_visible() and "Start navigation" in page.inner_text("#gpsBtn"), "a big Start navigation button")
+        check(page.locator("#startFab").is_visible(), "and a Start button on the map")
+        check("Live traffic comes with HERE truck routing" in page.inner_text("#sumTraffic"), "free routing says it has no live traffic")
+        check(page.evaluate("clearway.state.controls.map(c => c.type).join()") == "signal,stop", "the traffic light and the stop sign are on the route")
+        check(page.evaluate("clearway.state.route.steps.filter(s => s.lanes).map(s => s.lanes.map(l => l.use ? 1 : 0).join('')).join()") == "100", "the left turn knows to use the left lane")
         steps = page.text_content("#steps")
         check("Turn left onto Main Street" in steps and "I-80 (Test Turnpike)" in steps, "directions use route numbers")
         check("No required breaks" in page.inner_text("#planSummary"), "short trip needs no HOS break")
@@ -579,13 +595,31 @@ def run(p, scenario):
         gpx = open(dl.value.path()).read()
         print("  gpx waypoints:", re.findall(r"<name>([^<]*)</name>", gpx))
         check(gpx.count("<wpt") == 5 and "<trkpt" in gpx and "Old Rail Underpass" not in gpx and "13′8″" in gpx, "GPX has 3 stops + 2 warnings and the track")
+        page.evaluate("""() => { window.__seen = { lanes: false, light: false, stop: false };
+          new MutationObserver(() => { const b = document.querySelector('#banner');
+            if (b.querySelector('.lanes .lane.use')) __seen.lanes = true;
+            if (/Traffic light in/.test(b.textContent)) __seen.light = true;
+            if (/Stop sign in/.test(b.textContent)) __seen.stop = true; }).observe(document.querySelector('#banner'), { childList: true, subtree: true, characterData: true }); }""")
         page.click("#simBtn")
         page.wait_for_selector("#banner:not([hidden])", timeout=5000)
         check(page.locator("#stopBtn").is_visible(), "simulation runs with a Stop button")
+        check(page.locator("#startFab").is_hidden(), "the map's Start button goes away while driving")
         page.wait_for_function("() => document.querySelector('#banner').className === 'alert'", timeout=20000)
         check("clearance" in page.inner_text("#banner"), "drive banner warns about the low clearance ahead")
+        page.wait_for_selector("#banner .lanes", timeout=60000)
+        page.locator("#mapwrap").screenshot(path=os.path.join(OUT, "drive-lanes.png"))
         page.wait_for_function("() => __said.some(t => t.startsWith('Steep grade in one mile. 7 percent uphill'))", timeout=30000)
         check(True, "the steep grade is announced a mile ahead")
+        check(page.evaluate("__seen.lanes"), "the turn card showed which lane to use")
+        check(page.evaluate("__said.some(t => /Main Street\\. Use the left lane\\./.test(t))"), "and said it with the turn")
+        try: page.wait_for_function("() => __said.some(t => t === 'Stop sign ahead.')", timeout=120000)
+        except Exception: print("  said:", page.evaluate("__said"), page.evaluate("__seen"), page.evaluate("[clearway.state.drive && clearway.state.drive.lastAlong, clearway.state.route.distance, clearway.state.controls.map(c => Math.round(c.along))]")); raise
+        check(page.evaluate("__seen.light") and page.evaluate("__seen.stop"), "the turn card showed the traffic light and the stop sign coming up")
+        check(True, "the stop sign is spoken")
+        page.mouse.move(700, 500); page.mouse.down(); page.mouse.move(600, 420, steps=5); page.mouse.up()
+        check(page.locator("#recenterBtn").is_visible(), "moving the map stops following and shows Recenter")
+        page.click("#recenterBtn")
+        check(page.locator("#recenterBtn").is_hidden() and page.evaluate("clearway.state.drive.follow"), "Recenter follows the truck again")
         page.click("#stopBtn")
         page.screenshot(path=os.path.join(OUT, "short-desktop.png"))
         # a copied trip link opens with the same stops
@@ -715,10 +749,15 @@ def run(p, scenario):
     elif scenario == "car":
         car = lambda js: page.evaluate(js)
         check("spans=notices,maxSpeed" in urllib.parse.unquote([u for u in mock.calls if "router.hereapi.com" in u][-1]), "HERE asked for the speed limits along the route")
+        print("  traffic:", page.inner_text("#sumTraffic"))
+        check(page.inner_text("#sumTraffic").startswith("Traffic adds about 9 min · 1 slow stretch"), "the summary says how much traffic adds")
+        check(page.locator(".leaflet-overlay-pane path[stroke='#d63a3f']").count() == 1, "the jammed stretch is drawn in red on the route")
         # simulated drive: phone banner, speed box and the car screen feed
         page.click("#simBtn")
         page.wait_for_function("() => window.__car.updates.length >= 2", timeout=8000)
-        check(page.locator("#banner svg.arrow").count() == 1, "the phone banner shows a turn arrow")
+        check(page.locator("#banner svg.arrow").count() >= 1, "the phone banner shows a turn arrow")
+        page.wait_for_function("() => __said.some(t => /^(Heavy|Slow) traffic ahead in/.test(t))", timeout=30000)
+        check(True, "the jam ahead is announced")
         check(page.is_visible("#speedBox") and page.inner_text("#limitVal") == "55" and page.inner_text("#speedVal") == "55", "speed limit 55 and the truck's speed shown")
         page.screenshot(path=os.path.join(OUT, "car-drive.png"))
         u = car("__car.updates.at(-1)")
@@ -822,7 +861,9 @@ def run(p, scenario):
         page.wait_for_function("() => window.clearway.state.route.coords[0][0] > 40.02", timeout=15000)
         new = osrm_calls()[n0:]
         print("  reroute request:", urllib.parse.unquote(new[0].split('/driving/')[1].split('?')[0]) if new else None)
-        check(len(new) >= 1 and urllib.parse.unquote(new[0]).split("/driving/")[1].startswith("-74.802,40.03"), "rerouted from the truck's position after 3 fixes off route")
+        check(len(new) >= 1 and urllib.parse.unquote(new[0]).split("/driving/")[1].startswith("-74.801,40.03"), "heading away from the route: rerouted after 2 fixes, from the truck's position")
+        brg = re.search(r"bearings=(\d+),60;", urllib.parse.unquote(new[0])) if new else None
+        check(brg and 260 <= int(brg.group(1)) <= 280, f"the new route starts the way the truck is facing (west), not with a U-turn ({brg and brg.group(1)})")
         check(new and urllib.parse.unquote(new[0]).split("/driving/")[1].split("?")[0].count(";") == 2, "the stop not reached yet is kept on the new route")
         check(page.locator("#stopBtn").is_visible(), "still driving after the reroute")
         page.wait_for_function("() => !window.clearway.state.drive.rerouting", timeout=15000)

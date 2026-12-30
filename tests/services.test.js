@@ -142,3 +142,25 @@ test('HERE requests go straight to HERE with your own key, or to the Clearway se
   assert.equal(s, 'https://srv.example.com/api/here/geocode/v1/geocode?q=Edison%2C+NJ');
   assert.ok(!s.includes('apiKey'), 'no key leaves the phone');
 });
+
+test('rerouting from a moving truck: HERE gets the heading and still the destination; free routing gets a bearing; traffic and lanes are read', async () => {
+  const { routeHEREAll, routeOSRMAll } = await import('../js/services.js');
+  const pts = []; for (let i = 0; i <= 20; i++) pts.push([40.5 + i * 0.001, -74.4]);
+  const calls = mockFetch([['router.hereapi.com', () => json({ routes: [{ sections: [{ polyline: encodeFlex(pts), summary: { duration: 900, baseDuration: 600 },
+    actions: [{ action: 'depart', instruction: 'Head north', length: 2200, duration: 900, offset: 0 }],
+    spans: [{ offset: 0, dynamicSpeedInfo: { trafficSpeed: 25, baseSpeed: 25 } }, { offset: 10, dynamicSpeedInfo: { trafficSpeed: 4, baseSpeed: 25 } }] }] }] })],
+    ['router.project-osrm.org', () => json({ code: 'Ok', routes: [{ duration: 100, geometry: { coordinates: [[-74, 40], [-74, 40.01]] }, legs: [{ steps: [
+      { distance: 1000, duration: 60, name: 'Main', maneuver: { type: 'turn', modifier: 'right', location: [-74, 40] }, intersections: [{ lanes: [{ indications: ['left'], valid: false }, { indications: ['right'], valid: true }] }] },
+      { distance: 0, duration: 0, maneuver: { type: 'arrive', location: [-74, 40.01] } }] }] }] })]]);
+  const [h] = await routeHEREAll([{ lat: 40.5, lng: -74.4 }, { lat: 40.52, lng: -74.4 }], spec(), 'KEY', [], { course: 271.6 });
+  const u = new URL(calls[0].url).searchParams;
+  assert.equal(u.get('origin'), '40.5,-74.4;course=272');
+  assert.equal(u.get('destination'), '40.52,-74.4');
+  assert.match(u.get('avoid[features]'), /uTurns/);
+  assert.match(u.get('spans'), /dynamicSpeedInfo/);
+  assert.equal(h.baseDuration, 600);
+  assert.equal(h.traffic.length, 2);
+  const [o] = await routeOSRMAll([{ lat: 40, lng: -74 }, { lat: 40.01, lng: -74 }], false, { course: 90 });
+  assert.match(decodeURIComponent(calls[1].url), /bearings=90,60;(&|$)/);
+  assert.deepEqual(o.steps[0].lanes.map(l => l.use), [false, true]);
+});

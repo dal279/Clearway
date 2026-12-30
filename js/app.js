@@ -1,4 +1,8 @@
 import { DEFAULT_SERVER } from './config.js';
+import { lanesForSteps, laneSvg, laneWords } from './lanes.js';
+import { trafficControls, controlAhead, controlLabel, controlIcon } from './controls.js';
+import { slowSections, delayText, slowAhead } from './traffic.js';
+import { routeHeading, followZoom, aheadCenter, headingAway, bearing } from './follow.js';
 import { BUSY, NEAR_M, parkable, apiBase, deviceId, statusText, busyLevel, parkingStatus, myCheckin, checkIn, checkOut } from './parking.js';
 import { samePlace, withPlace, updatePlace } from './places.js';
 import { fuelPlan, fuelWindow, FUEL_DEFAULTS } from './fuel.js';
@@ -46,7 +50,7 @@ const fmtTime = d => d.toLocaleString('en-US', { weekday: 'short', hour: 'numeri
 /* ---------- map ---------- */
 const map = L.map('map').setView([40.73, -74.1], 10);
 const osmLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap contributors' }).addTo(map);
-const layers = { fuel: L.layerGroup().addTo(map), wx: L.layerGroup().addTo(map), notes: L.layerGroup().addTo(map), find: L.layerGroup().addTo(map), alts: L.layerGroup().addTo(map), route: L.layerGroup().addTo(map), haz: L.layerGroup().addTo(map), plan: L.layerGroup().addTo(map), area: L.layerGroup().addTo(map), me: L.layerGroup().addTo(map) };
+const layers = { ctrl: L.layerGroup(), fuel: L.layerGroup().addTo(map), wx: L.layerGroup().addTo(map), notes: L.layerGroup().addTo(map), find: L.layerGroup().addTo(map), alts: L.layerGroup().addTo(map), route: L.layerGroup().addTo(map), haz: L.layerGroup().addTo(map), plan: L.layerGroup().addTo(map), area: L.layerGroup().addTo(map), me: L.layerGroup().addTo(map) };
 const signIcon = (txt, cls) => L.divIcon({ className: 'clr', html: `<span class="sign ${cls}">${esc(txt)}</span>`, iconSize: null, iconAnchor: [24, 12] });
 const dotIcon = (color, label = '') => L.divIcon({ className: 'clr', html: `<span class="dot" style="background:${color}">${esc(label)}</span>`, iconAnchor: [11, 11] });
 const poiIcon = L.divIcon({ className: 'clr', html: '<span class="poi" aria-hidden="true">P</span>', iconAnchor: [12, 12] });
@@ -325,21 +329,21 @@ async function gatherRoutes(sp, base, avoidTolls) {
   state.serverFallback = false;
   if (hereKey) {
     if (avoidTolls) {   // HERE avoids tolls where it can; if it can't, it says so (violatedAvoidTollRoad) or finds nothing
-      try { pool.push(...await routeHEREAll(state.stops, sp, hereKey, base, { avoidTolls: true, alternatives: 2 })); }
+      try { pool.push(...await routeHEREAll(state.stops, sp, hereKey, base, { avoidTolls: true, alternatives: 2, course: state.course })); }
       catch (err) { console.warn('No toll-avoiding route:', err.message); }
     }
-    try { pool.push(...await routeHEREAll(state.stops, sp, hereKey, base, { alternatives: 2 })); }
+    try { pool.push(...await routeHEREAll(state.stops, sp, hereKey, base, { alternatives: 2, course: state.course })); }
     catch (err) {
       if (!viaServer(hereKey) || pool.length) throw err;          // your own key: show its error
       // the Clearway server is busy, out of this month's free allowance, or down: plan with free routing instead
       console.warn('Clearway server routing unavailable:', err.message);
       state.serverFallback = true;
-      pool.push(...await routeOSRMAll(state.stops, true));
+      pool.push(...await routeOSRMAll(state.stops, true, { course: state.course }));
     }
   } else if (orsKey) {
     if (avoidTolls) { try { pool.push(await routeORS(state.stops, sp, orsKey, base, { avoidTolls: true })); } catch (err) { console.warn(err.message); } }
     pool.push(await routeORS(state.stops, sp, orsKey, base));
-  } else pool.push(...await routeOSRMAll(state.stops, true));
+  } else pool.push(...await routeOSRMAll(state.stops, true, { course: state.course }));
   return pool;
 }
 
@@ -372,7 +376,7 @@ async function computeRoute() {
   // 3. still blocked: ask the truck router again, steering clear of the whole restricted roads, until it's clear
   let ranked = rankChoices(evals, { avoidTolls }), res = null;
   if (ranked[0].block.length && auto && truckRouter) {
-    const from = ranked[0], o = { avoidTolls: !!from.route.avoidTolls };
+    const from = ranked[0], o = { avoidTolls: !!from.route.avoidTolls, course: state.course };
     const ask = avoid => hereKey ? routeHERE(state.stops, sp, hereKey, base.concat(avoid), o) : routeORS(state.stops, sp, orsKey, base.concat(avoid), o);
     res = await passableRoute({
       candidates: [from.route], known: new Map([[from.route, from]]),
@@ -469,6 +473,9 @@ async function adopt(choice) {
   for (const h of state.reroute.avoidedSpots) if (h.type === 'closed') addDetour({ id: h.closureId, lat: h.lat, lng: h.lng, text: h.raw, until: h.until });
   Object.assign(state, { chosen: choice, avoid: base.concat(choice.avoided || []), notes: choice.notes, hazards: choice.hazards, liveFailed: choice.liveFailed, unsafeOk: false });
   state.roadNotes = roadNotes(state.route, choice.elements || []);
+  state.controls = trafficControls(state.route, choice.elements || []);
+  for (const [i, h] of lanesForSteps(state.route, choice.elements || [])) state.route.steps[i].lanes = h;
+  drawControls();
   setStatus('Checking federal bridge records…');
   state.fed = await fedAlongRoute(state.route, state.hazards, sp);
   state.weigh = (await weighAlongRoute(state.route)) || [];
@@ -564,6 +571,9 @@ function drawRoute() {
   layers.route.clearLayers(); layers.haz.clearLayers(); layers.plan.clearLayers(); layers.notes.clearLayers(); layers.fuel.clearLayers(); layers.wx.clearLayers();
   L.polyline(R.coords, { color: '#000', weight: 9, opacity: 0.5 }).addTo(layers.route);
   L.polyline(R.coords, { color: R.engine === 'osrm' ? '#f5a524' : '#12916a', weight: 6 }).addTo(layers.route);
+  state.slow = slowSections(R);                                       // live traffic (HERE): slow stretches in orange, jams in red
+  for (const sl of state.slow) L.polyline(stretch(R, sl.from, sl.to), { color: sl.level === 'jam' ? '#d63a3f' : '#f08c00', weight: 6, opacity: 0.95 })
+    .bindTooltip(`${sl.level === 'jam' ? 'Heavy traffic' : 'Slow traffic'}: about ${sl.mph} mph for ${miles(sl.to - sl.from)} mi`).addTo(layers.route);
   state.stops.forEach((s, i) => {
     const last = i === state.stops.length - 1;
     L.marker([s.lat, s.lng], { icon: dotIcon(i === 0 ? '#12916a' : last ? '#e5484d' : '#2f81f7', i && !last ? String(i) : ''), title: s.label })
@@ -571,6 +581,15 @@ function drawRoute() {
   });
   if (!state.drive) map.fitBounds(L.latLngBounds(R.coords), { padding: [30, 30] });   // while driving, stay on the truck
 }
+
+/** Traffic lights and stop signs: small icons, shown when zoomed in to street level */
+function drawControls() {
+  layers.ctrl.clearLayers();
+  if (!$('#showControls').checked) return;
+  for (const c of state.controls || []) L.marker([c.lat, c.lng], { icon: L.divIcon({ className: 'clr', html: `<span class="ctl ${c.type}" aria-hidden="true">${controlIcon(c)}</span>`, iconAnchor: [9, 9] }), title: controlLabel(c), keyboard: false }).addTo(layers.ctrl);
+}
+const ctrlZoom = () => { const on = map.getZoom() >= 15; if (on !== map.hasLayer(layers.ctrl)) on ? layers.ctrl.addTo(map) : layers.ctrl.remove(); };
+map.on('zoomend', ctrlZoom);
 
 function hazPopup(h) {
   const v = VERDICT[h.type][h.level], m = hazMargin(h);
@@ -580,10 +599,16 @@ function hazPopup(h) {
 function render() {
   const R = state.route; if (!R) return;
   $('#results').hidden = false;
+  $('#startFab').hidden = !!state.drive;
   renderSaved();
   $('#sumDist').textContent = miles(R.distance);
   $('#sumTime').textContent = hhmm(driveSeconds(state.tl));
   $('#sumEta').textContent = fmtTime(state.hos.arrival);
+  const tr = delayText(R), slowN = (state.slow || []).length;
+  $('#sumTraffic').hidden = false;
+  $('#sumTraffic').className = 'traffic ' + (!tr ? 'none' : tr === 'Light traffic' ? 'light' : 'heavy');
+  $('#sumTraffic').textContent = tr ? `${tr}${slowN ? ` · ${slowN} slow ${slowN === 1 ? 'stretch' : 'stretches'} (orange and red on the map)` : ''}`
+    : R.engine === 'here' ? 'No live traffic data for this route' : 'Live traffic comes with HERE truck routing';
   $('#sumEtaNote').textContent = state.hos.stops.length ? `with ${plural(state.hos.stops.length, 'required stop')}` : 'no required breaks';
   const f = flagged(), severe = f.some(h => h.level === 'strike');
   $('#sumRisk').textContent = f.length;
@@ -833,8 +858,8 @@ function speakTurn(step, along, speedMps) {
   const idx = state.route.steps.indexOf(step), st = turnStage(step.along - along, speedMps);
   if (!st || D.spoken.has(`t${idx}${st.key}`)) return;
   D.spoken.add(`t${idx}${st.key}`);
-  const t = spokenText(step.text);
-  say(st.lead ? `${st.lead} ${t.charAt(0).toLowerCase()}${t.slice(1)}` : t, 1);
+  const t = spokenText(step.text).replace(/\.\s*$/, ''), lanes = !st.last && step.lanes ? '. ' + laneWords(step.lanes) : '';
+  say((st.lead ? `${st.lead} ${t.charAt(0).toLowerCase()}${t.slice(1)}` : t) + lanes, 1);
 }
 /** Speak. Warnings (priority 2) cut off a turn prompt (priority 1); a turn prompt waits for a warning to finish. */
 let speaking = null;
@@ -887,27 +912,60 @@ function buildAlertItems() {
 }
 
 function showMe(p) {
-  if (state.drive?.saver) return;                                     // battery saver: the map isn't drawn at all
+  const D = state.drive;
+  if (D?.saver) return;                                               // battery saver: the map isn't drawn at all
   if (state.me && layers.me.hasLayer(state.me)) state.me.setLatLng(p);
-  else { layers.me.clearLayers(); state.me = L.marker(p, { icon: L.divIcon({ className: 'clr', html: '<span class="me"></span>', iconAnchor: [9, 9] }), interactive: false }).addTo(layers.me); }
-  if (!state.drive?.follow) return;
-  const z = Math.max(map.getZoom(), 15);
-  if (z === map.getZoom()) {                                          // skip the repaint when the truck moved less than 3 pixels
-    const a = map.latLngToContainerPoint(p), c = map.getSize().divideBy(2);
-    if (Math.abs(a.x - c.x) < 3 && Math.abs(a.y - c.y) < 3) return;
+  else { layers.me.clearLayers(); state.me = L.marker(p, { icon: L.divIcon({ className: 'clr', html: '<span class="me"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l8 19-8-5-8 5z"/></svg></span>', iconAnchor: [17, 17] }), interactive: false, zIndexOffset: 1000 }).addTo(layers.me); }
+  const hdg = D?.hdg ?? null, el = state.me.getElement()?.firstChild;
+  if (el) { el.style.transform = hdg == null ? '' : `rotate(${Math.round(hdg)}deg)`; el.classList.toggle('dir', hdg != null); }
+  if (!D?.follow) return;
+  // follow: zoom by speed and how close the next turn is; keep the truck low on screen with the road ahead in view
+  const z = D.manualZoom ?? followZoom(D.speed, D.toTurn);
+  const px = map.project(p, z), c = aheadCenter(px, hdg, map.getSize());
+  const center = map.unproject(L.point(c.x, c.y), z);
+  if (z === map.getZoom()) {                                          // skip the repaint when the view moved less than 3 pixels
+    const a = map.latLngToContainerPoint(center), m = map.getSize().divideBy(2);
+    if (Math.abs(a.x - m.x) < 3 && Math.abs(a.y - m.y) < 3) return;
   }
-  map.setView(p, z, { animate: false });
+  D.autoMove = true;
+  map.setView(center, z, { animate: false });
+  D.autoMove = false;
 }
+/** The driver moved the map: stop following until they tap Recenter */
+function unfollow() {
+  const D = state.drive; if (!D || D.autoMove || !D.follow) return;
+  D.follow = false; $('#recenterBtn').hidden = false;
+}
+map.on('dragstart', unfollow);
+$('#map').addEventListener('touchstart', e => { if (e.touches.length > 1) unfollow(); }, { passive: true });
+$('#map').addEventListener('wheel', unfollow, { passive: true });
+$('#recenterBtn').addEventListener('click', () => {
+  const D = state.drive; if (!D) return;
+  D.follow = true; D.manualZoom = null; $('#recenterBtn').hidden = true;
+  if (D.lastP) showMe(D.lastP);
+});
+
+/** Distance for the turn card: feet when close, miles otherwise */
+const distText = d => d < 0.1 * MI ? `${Math.max(10, Math.round(d / FT / 10) * 10)} ft` : `${miles(d)} mi`;
 
 function tick(along, p, where = 'on', speedMps = null) {
   const D = state.drive, R = state.route;
-  showMe(p);
   const limit = speedAt(R, along);
+  const step = R.steps.find(s => s.along > along + 5);
+  D.speed = speedMps ?? limit; D.toTurn = step ? step.along - along : Infinity;
+  D.hdg = (speedMps == null || speedMps > 2) && D.heading != null && where !== 'on' ? D.heading : routeHeading(R, along) ?? D.heading ?? null;
+  showMe(p);
   showSpeed(limit, speedMps);
 
-  const step = R.steps.find(s => s.along > along + 5);
-  const toStep = step ? `${esc(step.text)} in ${miles(step.along - along)} mi` : 'Arriving';
+  const toStep = step ? `${esc(step.text)} in ${distText(step.along - along)}` : 'Arriving';
   const arrow = arrowSvg(step ? step.man : 'arrive');
+  const fastRoad = (speedMps ?? limit ?? 0) >= 20;
+  const showLanes = step?.lanes && step.along - along < (fastRoad ? 3300 : 500);
+  const after = step && R.steps[R.steps.indexOf(step) + 1];         // the turn right after this one, if it comes quickly
+  const thenTurn = after && after.man !== 'arrive' && after.along - step.along < (fastRoad ? 800 : 300) && step.along - along < (fastRoad ? 3300 : 500)
+    ? `<span class="then">Then ${arrowSvg(after.man, 18)}</span>` : '';
+  const ctl = $('#showControls').checked ? controlAhead(state.controls, along, fastRoad ? 600 : 300) : null;
+  const slow = slowAhead(state.slow, along);
   const carMsg = { R, along, pos: p, heading: D.heading ?? null, destination: state.stops.at(-1)?.label || '', speedLimitMph: mphSign(limit), speedMph: speedMps == null ? null : speedMps / (MI / 3600) };
   const nextStop = state.hos?.stops.find(s => s.along > along);
   const hosLine = nextStop ? ` · ${STOP_LABEL[nextStop.type]} due in ${hhmm(Math.max(0, nextStop.driven - secsAt(state.tl, along)))}` : '';
@@ -915,7 +973,9 @@ function tick(along, p, where = 'on', speedMps = null) {
   const scale = state.weigh.find(w => w.along > along - 10 && w.along - along < 2 * MI);
   const rn = roadNoteAhead(along, speedMps ?? limit);
 
+  if (where === 'maybe' && !navigator.onLine && D.noService) { banner(NO_SERVICE_OFF, 'alert'); return; }   // keep saying why there's no new route
   if (where === 'maybe') { banner(`Leaving the route? <small>Checking your position… next: ${toStep}</small>`, 'warn'); return; }
+  D.noService = false;
   let carWarn = null;
   if (next && next.along - along < 2 * MI) {
     const d = next.along - along;
@@ -937,10 +997,18 @@ function tick(along, p, where = 'on', speedMps = null) {
     if (d <= MI && !D.spoken.has('w' + scale.id)) { D.spoken.add('w' + scale.id); say('Weigh station in one mile.'); carAlert(carWarn); }
   } else {
     const exitTag = step?.exit ? `<span class="exitsign">EXIT ${esc(step.exit)}</span>` : '';
-    const near = noteAhead(along), small = near ? `📝 ${near.label}: ${near.note}` : hosLine.replace(/^ · /, '');
-    banner(`<span class="turn">${arrow}<span>${exitTag}${toStep}<small>${esc(small)}</small></span></span>`);
+    const near = noteAhead(along);
+    const small = near ? `📝 ${near.label}: ${near.note}`
+      : ctl && (!step || ctl.along <= step.along) ? `${controlIcon(ctl)} ${controlLabel(ctl)} in ${distText(ctl.along - along)}`
+      : slow ? (slow.from <= along ? `${slow.level === 'jam' ? 'Heavy' : 'Slow'} traffic for the next ${miles(slow.to - along)} mi (about ${slow.mph} mph)` : `${slow.level === 'jam' ? 'Heavy' : 'Slow'} traffic in ${miles(slow.from - along)} mi, for ${miles(slow.to - slow.from)} mi`)
+      : hosLine.replace(/^ · /, '');
+    banner(`<span class="turn">${arrow}<span>${exitTag}${toStep}${thenTurn}<small>${esc(small)}</small>${showLanes ? laneSvg(step.lanes) : ''}</span></span>`);
   }
   speakTurn(step, along, speedMps ?? limit);                         // turns are spoken even while a warning is on screen
+  if (ctl?.type === 'stop' && ctl.along - along < 160 && !D.spoken.has(ctl.id) && $('#roadNotes').checked) { D.spoken.add(ctl.id); say(ctl.allWay ? 'All-way stop ahead.' : 'Stop sign ahead.', 1); }
+  if (slow && slow.from > along && slow.from - along < 3300 && !D.spoken.has('slow' + slow.from)) {
+    D.spoken.add('slow' + slow.from); say(`${slow.level === 'jam' ? 'Heavy' : 'Slow'} traffic ahead in ${slow.from - along < 1200 ? 'less than a mile' : Math.round((slow.from - along) / MI) + (Math.round((slow.from - along) / MI) === 1 ? ' mile' : ' miles')}.`, 1);
+  }
   const car = carPayload({ ...carMsg, alert: carWarn });
   sendToCar(car);
   $('#dbEta').textContent = new Date(car.etaMs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -1034,7 +1102,7 @@ function startGPS() {
   stopDrive();
   const D = state.drive = { follow: true, spoken: new Set(), off: offRouteMonitor(), speeding: speedMonitor(), lastAlong: 0, closureTimer: setInterval(checkClosures, CLOSURE_POLL_MS) };
   watchPosition(pos => {
-    if (pos.coords.heading != null && !isNaN(pos.coords.heading)) D.heading = pos.coords.heading;
+    D.gpsHeading = pos.coords.heading != null && !isNaN(pos.coords.heading) && (pos.coords.speed ?? 1) > 0.5 ? pos.coords.heading : null;
     onFix([pos.coords.latitude, pos.coords.longitude], pos.coords.accuracy || 0, pos.coords.speed ?? null);
   }, err => gpsError(err))
     .then(stop => { if (state.drive === D) D.unwatch = stop; else stop(); })      // stopped before GPS started
@@ -1062,18 +1130,24 @@ function onFix(p, accuracy = 0, speedMps = null) {
   const pk = parkedHere();                                            // drove off from where you were parked: check out
   if (pk && hav(p, [pk.lat, pk.lng]) > 2 * NEAR_M) leaveParking({ quiet: true });
   const s = snap(state.route, p);
-  const where = D.off.update({ offBy: s.d, accuracy });
+  if (D.prevP && hav(D.prevP, p) > 8) D.moveHdg = bearing(D.prevP, p);     // direction of travel from the fixes themselves
+  D.prevP = p;
+  D.heading = D.gpsHeading ?? D.moveHdg ?? null;                      // the phone's compass heading when it has one
+  const away = (speedMps ?? 5) > 3 && headingAway(D.heading ?? D.moveHdg, routeHeading(state.route, s.along));
+  const where = D.off.update({ offBy: s.d, accuracy, away });
   if (where === 'on') D.lastAlong = s.along;
   if (where === 'off' && $('#driveReroute').checked) { driveReroute(p); return; }
   tick(where === 'on' ? s.along : D.lastAlong, p, where === 'unsure' ? 'on' : where === 'off' ? 'maybe' : where, speedMps);
 }
 
+const NO_SERVICE_OFF = `No service <small>Clearway can't find a new route offline. When it's safe, turn around and head back to the planned route.</small>`;
 /** Off route: plan a new truck-safe route from the truck's position to the stops still ahead */
 async function driveReroute(p, { title = 'Off route', doing = 'Finding a new truck route from here…', speak = 'Off route. Finding a new truck route.', insert = null } = {}) {
   const D = state.drive, R = state.route, before = state.stops;
   if (!navigator.onLine) {                                           // no service: nothing to plan with
     D.off?.rerouted();
-    banner(`No service <small>Clearway can't find a new route offline. When it's safe, turn around and head back to the planned route.</small>`, 'alert');
+    D.noService = true;
+    banner(NO_SERVICE_OFF, 'alert');
     say('No service. Clearway cannot find a new route. Head back to the planned route when it is safe.');
     return;
   }
@@ -1084,16 +1158,23 @@ async function driveReroute(p, { title = 'Off route', doing = 'Finding a new tru
   if (speak) say(speak);
   const ahead = stopsAhead(before, before.map(s => snap(R, [s.lat, s.lng]).along), D.lastAlong);
   state.stops = [{ lat: p[0], lng: p[1], label: 'Your position' }, ...(insert ? [insert] : []), ...ahead];
+  state.course = D.heading ?? D.moveHdg ?? null;                      // plan from the way the truck is facing: keep going, don't turn around
   try {
     await computeRoute();
     if (state.drive !== D) return;                                  // the driver pressed Stop meanwhile
     D.lastAlong = 0;
+    const first = state.route.steps.find(x => x.man !== 'depart' && x.along < 400);
+    if (first?.man === 'uturn') {                                     // only when the router found no way forward
+      banner(`<span class="turn">${arrowSvg('uturn')}<span>Turn around when it's safe and legal<small>No way ahead for your truck. Use a lot or a loop if you can; don't back up on the road.</small></span></span>`, 'warn');
+      say('Turn around when it is safe and legal. There is no way ahead for your truck.');
+      return;
+    }
     const left = state.reroute?.best.block.length || 0;
     if (left) {
       banner(`New route still has ${plural(left, 'spot')} your truck can't pass <small>Pull over and check the route before continuing.</small>`, 'alert');
       say('Warning. The new route has a spot your truck cannot pass. Pull over and check the route.');
     } else {
-      say(state.reroute?.cleared ? `New route ready. It avoids ${state.reroute.avoidedSpots.every(h => h.type === 'closed') ? 'the road closure' : 'a spot your truck cannot pass'}.` : 'New route ready.');
+      say(state.reroute?.cleared ? `New route ready. It avoids ${state.reroute.avoidedSpots.every(h => h.type === 'closed') ? 'the road closure' : 'a spot your truck cannot pass'}.` : title === 'Off route' ? 'New route ready. Keep going.' : 'New route ready.');
       tick(0, p);
     }
   } catch (err) {
@@ -1101,7 +1182,8 @@ async function driveReroute(p, { title = 'Off route', doing = 'Finding a new tru
     if (state.drive !== D) return;
     banner(`Off route <small>Couldn't get a new route (${esc(err.message)}). Head back to the route or pull over to re-plan. Trying again shortly.</small>`, 'warn');
     say('Could not get a new route.');
-  } finally { D.rerouting = false; }
+    D.off?.retrySoon();
+  } finally { D.rerouting = false; state.course = null; }
 }
 
 /* ---------- live road closures while driving ---------- */
@@ -1282,6 +1364,7 @@ function stopDrive() {
 }
 function toggleDriveButtons(on) {
   $('#stopBtn').hidden = !on; $('#simBtn').hidden = on; $('#gpsBtn').hidden = on;
+  $('#startFab').hidden = on || !state.route; $('#recenterBtn').hidden = true;
   $('#driveBar').hidden = !on;
   document.body.classList.toggle('driving', on);                      // phones: full-screen map while driving
   if (!on) { document.body.classList.remove('finding'); $('#dbFind').setAttribute('aria-expanded', 'false'); }
@@ -1386,6 +1469,9 @@ $('#driveReroute').checked = store.get('cw.driveReroute', true);
 $('#driveReroute').addEventListener('change', e => store.set('cw.driveReroute', e.target.checked));
 $('#simBtn').addEventListener('click', startSim);
 $('#gpsBtn').addEventListener('click', startGPS);
+$('#startFab').addEventListener('click', startGPS);
+$('#showControls').checked = store.get('cw.showControls', true);
+$('#showControls').addEventListener('change', e => { store.set('cw.showControls', e.target.checked); drawControls(); });
 $('#stopBtn').addEventListener('click', stopDrive);
 $('#dbStop').addEventListener('click', stopDrive);
 $('#gpxBtn').addEventListener('click', exportGPX);
@@ -1393,7 +1479,7 @@ $('#copyBtn').addEventListener('click', copySummary);
 $('#linkBtn').addEventListener('click', copyLink);
 $('#areaBtn').addEventListener('click', scanView);
 $('#showOk').addEventListener('change', render);
-const focusMap = (lat, lng, html) => { map.setView([lat, lng], 17); L.popup().setLatLng([lat, lng]).setContent(html).openOn(map); if (state.drive) state.drive.follow = false; };
+const focusMap = (lat, lng, html) => { map.setView([lat, lng], 17); L.popup().setLatLng([lat, lng]).setContent(html).openOn(map); if (state.drive) { state.drive.follow = false; $('#recenterBtn').hidden = false; } };
 $('#hazList').addEventListener('click', e => { const b = e.target.closest('button[data-i]'); if (!b) return; const h = state.hazards[+b.dataset.i]; focusMap(h.lat, h.lng, hazPopup(h)); });
 $('#fedList').addEventListener('click', e => { const b = e.target.closest('button[data-f]'); if (!b) return; const r = state.fed[+b.dataset.f]; focusMap(r.lat, r.lng, fedPopup(r)); });
 $('#planList').addEventListener('click', e => {

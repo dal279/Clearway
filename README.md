@@ -209,6 +209,17 @@ Not there yet, roughly in order of value:
 
 ## Changelog
 
+### 0.15 — better driving: follow mode, lanes, lights, traffic, smarter reroutes
+- **Big Start button**: "▶ Start navigation" under the trip summary, and a ▶ Start button on the map as soon as a route is planned.
+- **Map follows the truck**: the truck is an arrow pointing the way you're going, placed so more of the road ahead is on screen. The map zooms in on city streets and before turns and zooms out on the highway. Move the map yourself and it stops following; tap ◎ Recenter to go back.
+- **Wrong turns**: when the truck heads away from the route, Clearway reroutes after 2 GPS fixes instead of 3. The new route starts the way the truck is facing, so it keeps going instead of turning around. Truck routing (HERE) now avoids U-turns and tight turns; Clearway only says "Turn around when it's safe and legal" when there's no way ahead. If a reroute fails, it tries again in 10 seconds instead of 30.
+- **Which lane**: lane arrows on the turn card, with the lanes to use lit up, and spoken with the turn ("Use the right 2 lanes"). From free routing's lane data, or for HERE routes from OpenStreetMap lane tags on the road before the turn. Shown only where the map has lane data.
+- **"Then" preview**: when two turns come close together, the card shows the second one too.
+- **Traffic lights and stop signs** from OpenStreetMap: on the map when zoomed in, on the turn card as they come up ("🚦 Traffic light in 400 ft"), and stop signs are spoken. Where the map has none recorded, none are shown, so don't rely on it.
+- **Live traffic** (with HERE truck routing, from your key or the Clearway server): the summary says how much traffic adds ("Traffic adds about 12 min"), slow stretches are orange and jams red on the route, and the drive screen warns "Slow traffic ahead in 2 miles". Free routing has no live traffic, and the summary says so.
+- Distances under 0.1 mi are shown in feet.
+
+
 ### 0.14 — truck routing for every driver, no key needed
 - New **Clearway server**: holds the HERE key so every driver gets HERE truck routing without one. The key never reaches the app, the website, share links or GitHub.
 - Stays inside HERE's free monthly allowance by default (each service stops at 95% of its free tier, counts saved across restarts), so the HERE bill is $0 unless you raise the caps. When a cap is reached, the app plans with free routing and tells the driver why.

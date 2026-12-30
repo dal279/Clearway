@@ -84,14 +84,15 @@ try { var t = JSON.parse(localStorage.getItem('cw.theme') || '"auto"'); document
           <div><b id="sumRisk">—</b><span>warnings</span></div>
         </div>
         <p class="eta">Arrive <b id="sumEta">—</b> <span id="sumEtaNote"></span></p>
+        <p id="sumTraffic" class="traffic" hidden></p>
         <p id="rerouteNote" class="engine" hidden></p>
         <div id="stopNotes" class="engine stopnotes" hidden></div>
         <p id="engineNote" class="engine"></p>
         <p id="dataNote" class="hint"></p>
+        <button id="gpsBtn" class="primary start" type="button">▶ Start navigation</button>
         <div class="actions">
-          <button id="avoidBtn" class="primary small" type="button">Route around warnings</button>
+          <button id="avoidBtn" class="ghost small" type="button">Route around warnings</button>
           <button id="simBtn" class="ghost small" type="button">▶ Simulate drive</button>
-          <button id="gpsBtn" class="ghost small" type="button">◎ Drive with GPS</button>
           <button id="stopBtn" class="ghost small" type="button" hidden>■ Stop</button>
         </div>
         <div class="tools">
@@ -205,7 +206,8 @@ try { var t = JSON.parse(localStorage.getItem('cw.theme') || '"auto"'); document
         <div class="set-group">
           <p class="set-title">Voice and alerts</p>
           <label class="check small"><input id="speakTurns" type="checkbox" checked> Speak turn directions (2 miles, ½ mile and at the turn on highways)</label>
-          <label class="check small"><input id="roadNotes" type="checkbox" checked> Warn about steep grades, sharp curves and railroad crossings</label>
+          <label class="check small"><input id="roadNotes" type="checkbox" checked> Warn about steep grades, sharp curves, railroad crossings and stop signs</label>
+          <label class="check small"><input id="showControls" type="checkbox" checked> Show traffic lights and stop signs on the map and the turn card</label>
           <label class="check small"><input id="wxCheck" type="checkbox" checked> Check the weather along the route (wind, snow, ice, fog)</label>
         </div>
         <div class="set-group">
@@ -268,6 +270,8 @@ try { var t = JSON.parse(localStorage.getItem('cw.theme') || '"auto"'); document
       <div class="offer-actions"><button id="offerYes" class="primary" type="button">Take faster route</button><button id="offerNo" class="ghost" type="button">Stay on detour</button></div>
     </div>
     <button id="areaBtn" class="floating" type="button">Show limits in view</button>
+    <button id="startFab" class="start-fab" type="button" hidden>▶ Start</button>
+    <button id="recenterBtn" class="recenter" type="button" hidden>◎ Recenter</button>
     <div id="driveBar" hidden>
       <div class="eta"><b id="dbEta">–</b><span id="dbLeft">–</span></div>
       <div class="db-actions"><button id="dbSaver" type="button" aria-pressed="false" aria-label="Battery saver" title="Battery saver">🔋</button><button id="dbFind" type="button" aria-expanded="false">Find</button><button id="dbStop" type="button" aria-label="Stop navigation">■ Stop</button></div>

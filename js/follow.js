@@ -1,0 +1,35 @@
+// Keeping the map on the truck while driving: how far to zoom in, and where to put the truck so more of the
+// road ahead is on screen. Pure math; the page applies it to the map.
+import { pointAt } from './geo.js';
+
+const rad = Math.PI / 180;
+/** Compass bearing (0 = north, 90 = east) from a to b, [lat, lng] */
+export const bearing = (a, b) => (Math.atan2((b[1] - a[1]) * Math.cos(a[0] * rad), b[0] - a[0]) / rad + 360) % 360;
+
+/** Direction the route goes at this point (looks 40 m ahead so a GPS wobble doesn't spin it) */
+export function routeHeading(R, along) {
+  const D = R.distance || R.cum?.at(-1) || 0;
+  const a = pointAt(R, Math.max(0, Math.min(along, D - 1))), b = pointAt(R, Math.min(D, along + 40));
+  return a[0] === b[0] && a[1] === b[1] ? null : bearing(a, b);
+}
+
+/** Zoom for driving: closer on city streets and near a turn, farther out on the highway */
+export function followZoom(speedMps, toTurnM = Infinity) {
+  const v = speedMps ?? 0;
+  if (toTurnM < 250) return 17;
+  if (v < 11) return 17;                                            // under 25 mph
+  if (toTurnM < 800 || v < 20) return 16;                           // under 45 mph, or a turn coming up
+  return 15;
+}
+
+/** Map center (in screen pixels) that puts the truck behind the middle of the screen, opposite the way it's heading:
+ *  on a north-up map that leaves the road ahead on screen whichever way you drive. The shift is a share of the
+ *  screen's width sideways and of its height up and down, so a narrow phone keeps the truck well inside the edge. */
+export function aheadCenter(truckPx, headingDeg, size, frac = 0.22) {
+  if (headingDeg == null) return { x: truckPx.x, y: truckPx.y };
+  return { x: truckPx.x + Math.sin(headingDeg * rad) * size.x * frac, y: truckPx.y - Math.cos(headingDeg * rad) * size.y * frac };
+}
+
+/** Is the truck driving away from the route? (heading more than 100° off the route's direction) */
+export const headingAway = (gpsHeading, routeHdg) =>
+  gpsHeading != null && routeHdg != null && Math.abs(((gpsHeading - routeHdg + 540) % 360) - 180) > 100;

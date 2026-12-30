@@ -212,6 +212,7 @@ Not there yet, roughly in order of value:
 ### 0.17 — freehand map, closure fixes
 - **Freehand map while driving**: drag and pinch the map without it snapping back, and it stays turned the way you're driving while you look around. Tap ◎ Recenter to go back to following the truck.
 - **Fixed: closed roads that cross the route blocked the whole trip.** A closed road that passes under or over the route (found on a real trip: Raubsville Rd/Canal Rd under I-78 near Easton, PA), or the other side of a divided highway, no longer counts as "your route is closed". A closure now has to run along the route in your direction.
+- **Fixed: updates could install stale files.** For about 10 minutes after a new version went up, the offline copy could save the previous version's files from the browser's cache. Updates now always fetch fresh files.
 - **Closures at your stop**: if a road is closed right at one of your stops (found on a real trip: a parade closure at Philadelphia City Hall), Clearway now shows the route with a warning, "Closed near your stop: you may have to stop short", instead of no route at all.
 
 

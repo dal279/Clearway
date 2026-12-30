@@ -73,7 +73,8 @@ final class CarMapViewController: UIViewController, MKMapViewDelegate {
         let parts = [s.speedLimitMph.map { "LIMIT \($0)" }, s.speedMph.map { "\($0) mph" }].compactMap { $0 }
         speed.text = "  " + parts.joined(separator: " · ") + "  "
         speed.isHidden = !s.navigating || parts.isEmpty
-        let over = (s.speedMph ?? 0) > (s.speedLimitMph ?? Int.max) + 5
+        // over the limit by more than 5 mph (no limit known: never "over"; Int.max + 5 would crash)
+        let over = s.speedLimitMph.map { (s.speedMph ?? 0) > $0 + 5 } ?? false
         speed.backgroundColor = over ? UIColor.systemRed : UIColor(white: 0.1, alpha: 0.85)
     }
 

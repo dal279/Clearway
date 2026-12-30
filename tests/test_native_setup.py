@@ -86,6 +86,13 @@ class NativeSetupTest(unittest.TestCase):
         for needed in ("@main", "class PhoneSceneDelegate", "CarPlaySceneDelegate.self", "registerPluginInstance(CarNavPlugin())"):
             self.assertIn(needed, shell)
 
+    def test_carplay_swift_has_no_overflowing_speed_math(self):
+        # Int.max + 5 crashed the CarPlay screen whenever the road had no known speed limit
+        src = open(os.path.join(os.path.dirname(__file__), "..", "native", "car-ios", "CarPlay.swift")).read()
+        nav = open(os.path.join(os.path.dirname(__file__), "..", "native", "car-ios", "CarNav.swift")).read()
+        self.assertNotRegex(src.split("//")[0] + "\n".join(l.split("//")[0] for l in src.splitlines()), r"\.max\)?\s*\+")
+        self.assertNotIn(".map { Int($0) }", nav)
+
 
 if __name__ == "__main__":
     unittest.main()

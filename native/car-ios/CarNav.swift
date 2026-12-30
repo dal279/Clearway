@@ -26,6 +26,8 @@ struct NavState {
 }
 
 private func num(_ v: Any?) -> Double? { (v as? NSNumber)?.doubleValue }
+/// A whole number from the web app, or nil when it is missing, not a number or out of range (Int(_:) would crash)
+private func int(_ v: Any?) -> Int? { num(v).flatMap { $0.isFinite && abs($0) < 100_000 ? Int($0) : nil } }
 
 private func step(_ v: Any?) -> NavStep? {
     guard let d = v as? [String: Any], let text = d["text"] as? String else { return nil }
@@ -57,8 +59,8 @@ final class CarNavStore {
             guard let a = pt as? [Any], a.count == 2, let lat = num(a[0]), let lng = num(a[1]) else { return nil }
             return CLLocationCoordinate2D(latitude: lat, longitude: lng)
         }
-        s.speedLimitMph = num(d["speedLimitMph"]).map { Int($0) }
-        s.speedMph = num(d["speedMph"]).map { Int($0) }
+        s.speedLimitMph = int(d["speedLimitMph"])
+        s.speedMph = int(d["speedMph"])
         s.alertText = (d["alert"] as? [String: Any])?["text"] as? String
         DispatchQueue.main.async {
             self.state = s

@@ -1366,7 +1366,9 @@ async function glLayerGet() {
     window.maplibregl = await import('../vendor/maplibre/maplibre-gl.mjs');
     if (!L.maplibreGL) await loadScript('vendor/maplibre/leaflet-maplibre-gl.js');
   }
-  glLayer = L.maplibreGL({ style: DEFAULT_STYLE, padding: 0.05, interactive: false });
+  glLayer = L.maplibreGL({ style: DEFAULT_STYLE, padding: 0.05, interactive: false,
+    // the map's required credits, shown in the corner like the picture map's
+    attributionControl: { customAttribution: '<a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> © <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a> Data from <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>' } });
   glLayer.once('add', () => {
     const gl = glLayer.getMaplibreMap();
     // the map service down or unreachable: go back to the picture map rather than show a blank map
@@ -1846,7 +1848,7 @@ if (Speech) {
 }
 renderSavedPlaces();
 
-window.clearway = { state, profile, tripSummary, map, osmLayer, checkClosuresNow: checkClosures, onFix };
+window.clearway = { state, profile, tripSummary, map, osmLayer, glMap: () => glLayer?.getMaplibreMap() ?? null, checkClosuresNow: checkClosures, onFix };
 onCarStop(() => { stopDrive(); setStatus('Navigation stopped from the car screen.'); });
 $('#offerYes').addEventListener('click', acceptOffer);
 $('#offlineBtn').addEventListener('click', openSaveDialog);

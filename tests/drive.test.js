@@ -43,6 +43,14 @@ test('lanes are said the way a driver would say them', () => {
   assert.equal(laneWords(h([false, true, false])), 'Use the middle lane.');
   assert.equal(laneWords(h([false, true, false, false])), 'Use lane 2 from the left.');
   assert.match(laneSvg(h([true, false])), /class="lane use".*class="lane"/s);
+  // a "through or right" lane for a right exit: the right arrow bold, the straight arrow dim; other lanes dim
+  const strip = laneSvg(laneHint('exit-right', parseTurnLanes('through|through|through;slight_right|slight_right')), 'exit-right');
+  const lanesHtml = strip.split('<span class="lane').slice(1);
+  assert.equal(lanesHtml.length, 4, 'every lane is shown');
+  assert.ok(!lanesHtml[0].includes('class="on"') && !lanesHtml[1].includes('class="on"'), 'lanes you can\'t use are dim');
+  assert.ok(lanesHtml[2].includes('class="on"') && lanesHtml[2].includes('class="off"'), 'the shared lane: exit arrow bold, straight arrow dim');
+  assert.ok(lanesHtml[3].includes('class="on"') && !lanesHtml[3].includes('class="off"'));
+  assert.match(strip, /aria-label="Use the right 2 lanes\."/);
 });
 
 test('free routing lanes come straight from the step', () => {

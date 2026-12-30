@@ -1058,6 +1058,7 @@ function tick(along, p, where = 'on', speedMps = null) {
     ? `<span class="then">Then ${arrowSvg(after.man, 18)}</span>` : '';
   const ctl = $('#showControls').checked ? controlAhead(state.controls, along, fastRoad ? 600 : 300) : null;
   const slow = slowAhead(state.slow, along);
+  const lanes = showLanes ? laneSvg(step.lanes, step.man) : '';          // the lane strip goes under whatever the card shows
   const carMsg = { R, along, pos: p, heading: D.heading ?? null, destination: state.stops.at(-1)?.label || '', speedLimitMph: mphSign(limit), speedMph: speedMps == null ? null : speedMps / (MI / 3600) };
   const nextStop = state.hos?.stops.find(s => s.along > along);
   const hosLine = nextStop ? ` · ${STOP_LABEL[nextStop.type]} due in ${hhmm(Math.max(0, nextStop.driven - secsAt(state.tl, along)))}` : '';
@@ -1071,7 +1072,7 @@ function tick(along, p, where = 'on', speedMps = null) {
   let carWarn = null;
   if (next && next.along - along < 2 * MI) {
     const d = next.along - along;
-    banner(`⚠ ${esc(next.what)} in ${d < 300 ? Math.round(d / FT) + ' ft' : miles(d) + ' mi'}${next.sure ? '' : ' (federal record, unconfirmed)'} <small>${esc(next.why)} · ${esc(next.name)} · next: ${toStep}</small>`, 'alert');
+    banner(`⚠ ${esc(next.what)} in ${d < 300 ? Math.round(d / FT) + ' ft' : miles(d) + ' mi'}${next.sure ? '' : ' (federal record, unconfirmed)'} <small>${esc(next.why)} · ${esc(next.name)} · next: ${toStep}</small>${lanes}`, 'alert');
     carWarn = { id: next.id, text: `${next.what} in ${d < 300 ? Math.round(d / FT) + ' ft' : miles(d) + ' mi'}`, detail: `${next.why} · ${next.name}`, distanceM: d, kind: next.sure ? 'warning' : 'caution' };
     for (const [th, words] of ALERT_AT) {
       const key = next.id + th;
@@ -1079,12 +1080,12 @@ function tick(along, p, where = 'on', speedMps = null) {
     }
   } else if (rn) {
     const d = rn.n.along - along, t = rn.t;
-    banner(`<span class="turn"><span class="note-ico" aria-hidden="true">${t.icon}</span><span>${esc(t.what)} in ${d < 300 ? Math.round(d / FT) + ' ft' : miles(d) + ' mi'}<small>${esc(t.tip)} · next: ${toStep}</small></span></span>`, 'warn');
+    banner(`<span class="turn"><span class="note-ico" aria-hidden="true">${t.icon}</span><span>${esc(t.what)} in ${d < 300 ? Math.round(d / FT) + ' ft' : miles(d) + ' mi'}<small>${esc(t.tip)} · next: ${toStep}</small></span></span>${lanes}`, 'warn');
     carWarn = { id: rn.n.id, text: `${t.what} in ${miles(d)} mi`, detail: t.tip, distanceM: d, kind: 'caution' };
     if (d <= rn.at && !D.spoken.has(rn.n.id)) { D.spoken.add(rn.n.id); say(t.speak(rn.words)); carAlert(carWarn); }
   } else if (scale) {
     const d = scale.along - along;
-    banner(`Weigh station in ${d < 300 ? Math.round(d / FT) + ' ft' : miles(d) + ' mi'} <small>${esc(scale.name)} · next: ${toStep}</small>`);
+    banner(`Weigh station in ${d < 300 ? Math.round(d / FT) + ' ft' : miles(d) + ' mi'} <small>${esc(scale.name)} · next: ${toStep}</small>${lanes}`);
     carWarn = { id: 'w' + scale.id, text: `Weigh station in ${miles(d)} mi`, detail: scale.name, distanceM: d, kind: 'weigh' };
     if (d <= MI && !D.spoken.has('w' + scale.id)) { D.spoken.add('w' + scale.id); say('Weigh station in one mile.'); carAlert(carWarn); }
   } else {
@@ -1094,7 +1095,7 @@ function tick(along, p, where = 'on', speedMps = null) {
       : ctl && (!step || ctl.along <= step.along) ? `${controlIcon(ctl)} ${controlLabel(ctl)} in ${distText(ctl.along - along)}`
       : slow ? (slow.from <= along ? `${slow.level === 'jam' ? 'Heavy' : 'Slow'} traffic for the next ${miles(slow.to - along)} mi (about ${slow.mph} mph)` : `${slow.level === 'jam' ? 'Heavy' : 'Slow'} traffic in ${miles(slow.from - along)} mi, for ${miles(slow.to - slow.from)} mi`)
       : hosLine.replace(/^ · /, '');
-    banner(`<span class="turn">${arrow}<span>${exitTag}${toStep}${thenTurn}<small>${esc(small)}</small>${showLanes ? laneSvg(step.lanes) : ''}</span></span>`);
+    banner(`<span class="turn">${arrow}<span>${exitTag}${toStep}${thenTurn}${small ? `<small>${esc(small)}</small>` : ''}</span></span>${lanes}`);
   }
   speakTurn(step, along, speedMps ?? limit);                         // turns are spoken even while a warning is on screen
   if (ctl?.type === 'stop' && ctl.along - along < 160 && !D.spoken.has(ctl.id) && $('#roadNotes').checked) { D.spoken.add(ctl.id); say(ctl.allWay ? 'All-way stop ahead.' : 'Stop sign ahead.', 1); }

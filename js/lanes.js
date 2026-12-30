@@ -99,9 +99,19 @@ const LANE_PATH = {
   slight_left: 'M14 21v-7L7 6M7 12V6h6', slight_right: 'M10 21v-7l7-8M11 6h6v6', sharp_left: 'M15 21V8L6 17M6 11v6h6', sharp_right: 'M9 21V8l9 9M12 17h6v-6',
   reverse: 'M15 21V9a4 4 0 0 0-8 0v6M4 12l3 3 3-3', merge_to_left: 'M14 21v-7L7 6M7 12V6h6', merge_to_right: 'M10 21v-7l7-8M11 6h6v6'
 };
-/** Row of lane arrows for the turn card: lanes to use bright, the others dim */
-export function laneSvg(hint, size = 34) {
+/** The lane strip under the directions, like Google Maps: every lane, left to right. The lanes to use are bold white,
+ *  and in a lane with several arrows only the one you follow is lit (a "through or right" lane for a right exit
+ *  shows the right arrow bold and the straight arrow dim). The others are dimmed. */
+export function laneSvg(hint, man = null, size = 38) {
   if (!hint) return '';
-  return `<span class="lanes" aria-label="${laneWords(hint)}">${hint.map(l => `<svg class="lane${l.use ? ' use' : ''}" width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true">${
-    l.dirs.slice(0, 3).map(d => `<path d="${LANE_PATH[d] || LANE_PATH.through}" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`).join('')}</svg>`).join('')}</span>`;
+  const fit = FITS[man] || [];
+  return `<div class="lane-strip" role="img" aria-label="${laneWords(hint)}">${hint.map(l => {
+    const mine = l.use ? (fit.find(f => l.dirs.includes(f)) ?? null) : null;
+    const paths = l.dirs.slice(0, 3).map(d => {
+      const on = l.use && (mine == null || d === mine);
+      return `<path class="${on ? 'on' : 'off'}" d="${LANE_PATH[d] || LANE_PATH.through}"/>`;
+    });
+    paths.sort((a, b) => (a.includes('"on"') ? 1 : 0) - (b.includes('"on"') ? 1 : 0));   // bold arrow drawn on top
+    return `<span class="lane${l.use ? ' use' : ''}"><svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke-linecap="round" stroke-linejoin="round">${paths.join('')}</svg></span>`;
+  }).join('')}</div>`;
 }

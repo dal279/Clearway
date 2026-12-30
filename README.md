@@ -235,6 +235,12 @@ Not there yet, roughly in order of value:
 
 ## Changelog
 
+### 0.20 — lane strip like Google Maps
+- Under the directions, a strip shows **every lane**, left to right: the lanes to use in bold white, the others dimmed, with dashed lines between lanes. In a lane with two arrows (say "straight or exit right"), only the arrow you follow is bold.
+- The strip stays on screen when a warning or road note takes over the card, so you still see which lane to be in.
+- Lanes come from free routing's lane data, or for HERE routes from OpenStreetMap lane tags on the road before the turn; where the map has no lane data, no strip is shown.
+
+
 ### 0.19 — low data like Google Maps, with nothing to download
 - **The map now uses about 3–4 MB an hour of driving instead of 10–16**, close to Google Maps: it streams small vector tiles from OpenFreeMap (free, no key, no account, commercial use allowed) and draws them on the phone with MapLibre. Measured on a real 114-mile route.
 - Drivers don't download anything or set anything up. If a phone can't draw vector maps or OpenFreeMap can't be reached, Clearway goes back to the picture map by itself.

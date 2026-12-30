@@ -630,7 +630,7 @@ def run(p, scenario):
         check(gpx.count("<wpt") == 5 and "<trkpt" in gpx and "Old Rail Underpass" not in gpx and "13′8″" in gpx, "GPX has 3 stops + 2 warnings and the track")
         page.evaluate("""() => { window.__seen = { lanes: false, light: false, stop: false };
           new MutationObserver(() => { const b = document.querySelector('#banner');
-            if (b.querySelector('.lanes .lane.use')) __seen.lanes = true;
+            if (b.querySelector('.lane-strip .lane.use path.on')) __seen.lanes = true;
             if (/Traffic light in/.test(b.textContent)) __seen.light = true;
             if (/Stop sign in/.test(b.textContent)) __seen.stop = true; }).observe(document.querySelector('#banner'), { childList: true, subtree: true, characterData: true }); }""")
         page.click("#simBtn")
@@ -670,7 +670,7 @@ def run(p, scenario):
         check(page.locator("#recenterBtn").is_hidden() and page.evaluate("clearway.state.drive.follow") and page.evaluate("document.body.classList.contains('rotated')"), "Recenter follows the truck again, turned with it")
         page.wait_for_function("() => document.querySelector('#banner').className === 'alert'", timeout=20000)
         check("clearance" in page.inner_text("#banner"), "drive banner warns about the low clearance ahead")
-        page.wait_for_selector("#banner .lanes", timeout=60000)
+        page.wait_for_selector("#banner .lane-strip", timeout=60000)
         page.locator("#mapwrap").screenshot(path=os.path.join(OUT, "drive-lanes.png"))
         page.wait_for_function("() => __said.some(t => t.startsWith('Steep grade in one mile. 7 percent uphill'))", timeout=30000)
         check(True, "the steep grade is announced a mile ahead")

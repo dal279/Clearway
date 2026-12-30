@@ -21,12 +21,15 @@ fi
 xcodebuild -checkFirstLaunchStatus >/dev/null 2>&1 || sudo xcodebuild -runFirstLaunch || fail "Xcode's first-launch setup didn't finish. Open Xcode once, then run this again."
 xcodebuild -version | head -1
 
-step "2/7 iPhone simulator"
-if ! xcrun simctl list runtimes 2>/dev/null | grep -q "^iOS"; then
-  echo "Downloading the iPhone simulator (several GB, one time only)…"
-  xcodebuild -downloadPlatform iOS || fail "The simulator download didn't finish. In Xcode: Settings > Components > iOS, then run this again."
+step "2/7 iPhone platform and simulator"
+# this Xcode's own iOS SDK must be installed: a simulator left over from an older Xcode isn't enough
+if ! xcodebuild -showsdks 2>/dev/null | grep -q "iphonesimulator"; then
+  echo "Downloading the iPhone platform for this Xcode (several GB, one time only)…"
+  xcodebuild -downloadPlatform iOS || fail "The iPhone platform download didn't finish. In Xcode: Settings > Components > iOS > Get, then run this again."
 fi
-SIM=$(xcrun simctl list devices available | grep -oE "iPhone [0-9]+( Pro)?( Max)? \(" | head -1 | sed 's/ ($//')
+xcodebuild -showsdks | grep "iphonesimulator" | tail -1
+# an iPhone from the newest iOS simulator installed (the last "-- iOS x --" group in the list)
+SIM=$(xcrun simctl list devices available | awk '/^-- iOS/{grp=$0; n=0; next} /^--/{grp=""; next} grp && /iPhone/ && !n {sub(/^ +/, ""); sub(/ \(.*/, ""); last=$0; n=1} END{print last}')
 [ -n "$SIM" ] || fail "No iPhone simulator found. In Xcode: Window > Devices and Simulators > Simulators > +, then run this again."
 echo "Using the $SIM simulator."
 
@@ -54,6 +57,7 @@ rm -f build.log
 xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug \
   -destination "platform=iOS Simulator,name=$SIM" -derivedDataPath build/dd build > build.log 2>&1
 grep -E "error:" build.log | head -20
+grep -q "Supported platforms for the buildables in the current scheme is empty" build.log && fail "Xcode is missing its iPhone platform. In Xcode: Settings > Components > iOS > Get (or run: xcodebuild -downloadPlatform iOS), then run this again."
 grep -q "BUILD SUCCEEDED" build.log || fail "The build failed. The full log is in native/build.log: send the error lines above to Claude."
 echo "Build succeeded."
 APP=build/dd/Build/Products/Debug-iphonesimulator/App.app

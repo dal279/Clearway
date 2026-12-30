@@ -14,19 +14,39 @@ export function normIncident(res) {
 }
 
 /** Closed incidents that lie on the route, at or ahead of `fromAlong` and within `aheadM`, nearest first.
- *  An incident counts when at least two of its points (or its only point) lie within `maxM` of the route. */
-export function closuresOnRoute(route, closures, { fromAlong = 0, aheadM = 150 * MI, maxM = 40 } = {}) {
+ *  An incident counts only where it runs ALONG the route, not across it: its stretches must lie on the route line
+ *  (any direction, for a road both ways use) or on the other side of a divided road going the same way, and cover
+ *  at least `minRunM` of it. So a closed road that crosses under or over the route, or the opposite carriageway of
+ *  a divided highway, doesn't block the trip. A one-point incident counts when it sits on the route line. */
+export function closuresOnRoute(route, closures, { fromAlong = 0, aheadM = 150 * MI, onLineM = 12, maxM = 40, minRunM = 20 } = {}) {
   const out = [];
   for (const c of closures) {
     if (!c.closed || !c.points.length) continue;
-    const hits = c.points.map(p => snap(route, p)).filter(s => s.d <= maxM);
-    if (hits.length < Math.min(2, c.points.length)) continue;
-    const along = Math.min(...hits.map(s => s.along));
+    const alongs = [];
+    let run = 0;
+    if (c.points.length === 1) {
+      const s = snap(route, c.points[0]);
+      if (s.d <= onLineM) { alongs.push(s.along); run = minRunM; }
+    }
+    for (let i = 0; i < c.points.length - 1; i++) {
+      const a = c.points[i], b = c.points[i + 1], len = hav(a, b);
+      if (len < 2) continue;
+      const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], s = snap(route, mid);
+      if (s.d > maxM) continue;
+      const wx = (b[1] - a[1]) * 111320 * Math.cos(mid[0] * Math.PI / 180), wy = (b[0] - a[0]) * 110540;
+      const cos = (wx * s.dx + wy * s.dy) / ((Math.hypot(wx, wy) * Math.hypot(s.dx, s.dy)) || 1);
+      if (s.d <= onLineM ? Math.abs(cos) < 0.9 : cos < 0.9) continue;   // across the route (even at a shallow angle), or the other carriageway
+      run += len;
+      alongs.push(s.along, snap(route, a).along, snap(route, b).along);
+    }
+    if (!alongs.length || run < Math.min(minRunM, totalLen(c.points) * 0.9)) continue;
+    const along = Math.min(...alongs);
     if (along < fromAlong - 50 || along > fromAlong + aheadM) continue;
     out.push({ ...c, along });
   }
   return out.sort((a, b) => a.along - b.along);
 }
+const totalLen = pts => pts.reduce((t, p, i) => i ? t + hav(pts[i - 1], p) : t, 0) || 1;
 
 /** As a warning in the same shape as height/weight warnings, so it is listed, mapped, spoken and rerouted around */
 export function closureHazard(c) {

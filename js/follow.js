@@ -45,3 +45,9 @@ export function nextBearing(prev, heading, minStep = 3) {
   const d = ((heading - prev) % 360 + 540) % 360 - 180;
   return Math.abs(d) < minStep ? prev : prev + d;
 }
+
+/** A finger movement on the turned map (screen pixels) as a movement on the map itself (the map is turned by -bearing) */
+export function screenToMap(dx, dy, bearingDeg) {
+  const b = bearingDeg * rad, c = Math.cos(b), s = Math.sin(b);
+  return { x: dx * c - dy * s, y: dx * s + dy * c };
+}

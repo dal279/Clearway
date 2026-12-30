@@ -2,7 +2,7 @@ import { DEFAULT_SERVER } from './config.js';
 import { lanesForSteps, laneSvg, laneWords } from './lanes.js';
 import { trafficControls, controlAhead, controlLabel, controlIcon } from './controls.js';
 import { slowSections, delayText, slowAhead } from './traffic.js';
-import { routeHeading, followZoom, aheadCenter, headingAway, bearing, coverSize, nextBearing } from './follow.js';
+import { routeHeading, followZoom, aheadCenter, headingAway, bearing, coverSize, nextBearing, screenToMap } from './follow.js';
 import { BUSY, NEAR_M, parkable, apiBase, deviceId, statusText, busyLevel, parkingStatus, myCheckin, checkIn, checkOut } from './parking.js';
 import { samePlace, withPlace, updatePlace } from './places.js';
 import { fuelPlan, fuelWindow, FUEL_DEFAULTS } from './fuel.js';
@@ -918,7 +918,7 @@ function showMe(p) {
   else { layers.me.clearLayers(); state.me = L.marker(p, { icon: L.divIcon({ className: 'clr', html: '<span class="me"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l8 19-8-5-8 5z"/></svg></span>', iconAnchor: [17, 17] }), interactive: false, zIndexOffset: 1000 }).addTo(layers.me); }
   const hdg = D?.hdg ?? null, el = state.me.getElement()?.firstChild;
   if (el) { el.style.transform = hdg == null ? '' : `rotate(${Math.round(hdg)}deg)`; el.classList.toggle('dir', hdg != null); }
-  if (!D?.follow) { unrotate(); return; }
+  if (!D?.follow) return;                                             // freehand: the map stays where the driver put it
   // follow: zoom by speed and how close the next turn is; keep the truck low on screen with the road ahead in view
   const up = headingUp() && hdg != null;
   if (up) rotateTo(hdg); else unrotate();
@@ -940,11 +940,20 @@ function showMe(p) {
   map.setView(center, z, { animate: false });
   D.autoMove = false;
 }
-/** The driver moved the map: stop following until they tap Recenter (the map turns back to north up) */
+/* ---------- freehand: the driver can move the map; ◎ Recenter goes back to following the truck ---------- */
+/** The driver moved the map (or looked at something on it): stop following until they tap Recenter */
 function unfollow() {
   const D = state.drive; if (!D || D.autoMove || !D.follow) return;
-  D.follow = false; $('#recenterBtn').hidden = false;
-  unrotate();
+  D.follow = false;
+  $('#recenterBtn').hidden = false;
+  document.body.classList.add('freehand');                            // finish any turn now, so the drag goes the right way
+}
+function recenter() {
+  const D = state.drive; if (!D) return;
+  D.follow = true; D.manualZoom = null;
+  $('#recenterBtn').hidden = true;
+  document.body.classList.remove('freehand');
+  if (D.lastP) showMe(D.lastP);
 }
 
 /* ---------- heading-up: the map turns so the road ahead points up ----------
@@ -962,6 +971,7 @@ function rotateTo(hdg) {
   if (!rot.on) {
     rot.on = true; rot.b = hdg;
     document.body.classList.add('rotated');
+    map.dragging.disable(); map.touchZoom.disable();
     $('#rotAttr').innerHTML = map.attributionControl.getContainer().innerHTML;   // the map's credits, kept on screen
     sizeRotated();
   } else rot.b = nextBearing(rot.b, hdg);
@@ -973,6 +983,7 @@ function unrotate() {
   if (!rot.on) return;
   rot.on = false; rot.b = 0;
   document.body.classList.remove('rotated');
+  map.dragging.enable(); map.touchZoom.enable();
   const el = $('#map');
   for (const k of ['inset', 'width', 'height', 'left', 'top', 'transform']) el.style[k] = '';
   document.documentElement.style.removeProperty('--bearing');
@@ -988,16 +999,41 @@ const syncCompass = () => { const b = $('#compassBtn'); b.setAttribute('aria-pre
 $('#compassBtn').addEventListener('click', () => {
   $('#mapTurn').value = headingUp() ? 'north' : 'heading';
   $('#mapTurn').dispatchEvent(new Event('change'));
-  const D = state.drive; if (D && !D.follow) $('#recenterBtn').click();
+  const D = state.drive; if (D && !D.follow) recenter();
+  if (!headingUp()) unrotate();
 });
 syncCompass();
-map.on('dragstart', unfollow);
-$('#map').addEventListener('touchstart', e => { if (e.touches.length > 1) unfollow(); }, { passive: true });
-$('#map').addEventListener('wheel', unfollow, { passive: true });
-$('#recenterBtn').addEventListener('click', () => {
-  const D = state.drive; if (!D) return;
-  D.follow = true; D.manualZoom = null; $('#recenterBtn').hidden = true;
-  if (D.lastP) showMe(D.lastP);
+map.on('dragstart', () => unfollow());                                // north up: Leaflet's own dragging
+$('#map').addEventListener('wheel', () => unfollow(), { passive: true });
+$('#recenterBtn').addEventListener('click', recenter);
+
+/* On the turned map Leaflet's dragging would go the wrong way, so fingers are handled here: one finger pans
+   (turned back into map directions), two fingers zoom. Taps still reach markers. */
+const gest = { pts: new Map(), moved: false };
+$('#map').addEventListener('pointerdown', e => {
+  if (!state.drive) return;
+  gest.pts.set(e.pointerId, { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY });
+  gest.moved = false;
+  if (gest.pts.size === 2) { const [a, b] = [...gest.pts.values()]; gest.d0 = Math.hypot(a.x - b.x, a.y - b.y) || 1; gest.z0 = map.getZoom(); }
+}, true);
+window.addEventListener('pointermove', e => {
+  const g = gest.pts.get(e.pointerId); if (!g || !state.drive) return;
+  const dx = e.clientX - g.x, dy = e.clientY - g.y;
+  g.x = e.clientX; g.y = e.clientY;
+  if (!gest.moved && Math.hypot(g.x - g.x0, g.y - g.y0) < 6 && gest.pts.size < 2) return;   // still a tap
+  if (!gest.moved) { gest.moved = true; unfollow(); }
+  if (!rot.on) return;                                                // north up: Leaflet pans and zooms by itself
+  if (gest.pts.size === 1) {
+    const m = screenToMap(dx, dy, rot.b);
+    map.panBy([-m.x, -m.y], { animate: false });
+  } else if (gest.pts.size === 2 && gest.d0) {
+    const [a, b] = [...gest.pts.values()], z = Math.round(gest.z0 + Math.log2(Math.hypot(a.x - b.x, a.y - b.y) / gest.d0));
+    if (z !== map.getZoom()) map.setZoom(z, { animate: false });
+  }
+});
+for (const ev of ['pointerup', 'pointercancel']) window.addEventListener(ev, e => {
+  if (!gest.pts.delete(e.pointerId)) return;
+  if (gest.pts.size < 2) gest.d0 = null;
 });
 
 /** Distance for the turn card: feet when close, miles otherwise */
@@ -1411,6 +1447,7 @@ function stopDrive() {
   hideOffer();
   D.unwatch?.();
   state.drive = null; layers.me.clearLayers(); state.me = null; banner('');
+  document.body.classList.remove('freehand');
   unrotate();
   setSaver(false);
   $('#speedBox').hidden = true;
@@ -1535,7 +1572,7 @@ $('#copyBtn').addEventListener('click', copySummary);
 $('#linkBtn').addEventListener('click', copyLink);
 $('#areaBtn').addEventListener('click', scanView);
 $('#showOk').addEventListener('change', render);
-const focusMap = (lat, lng, html) => { map.setView([lat, lng], 17); L.popup().setLatLng([lat, lng]).setContent(html).openOn(map); if (state.drive) { state.drive.follow = false; $('#recenterBtn').hidden = false; } };
+const focusMap = (lat, lng, html) => { map.setView([lat, lng], 17); L.popup().setLatLng([lat, lng]).setContent(html).openOn(map); if (state.drive) unfollow(); };
 $('#hazList').addEventListener('click', e => { const b = e.target.closest('button[data-i]'); if (!b) return; const h = state.hazards[+b.dataset.i]; focusMap(h.lat, h.lng, hazPopup(h)); });
 $('#fedList').addEventListener('click', e => { const b = e.target.closest('button[data-f]'); if (!b) return; const r = state.fed[+b.dataset.f]; focusMap(r.lat, r.lng, fedPopup(r)); });
 $('#planList').addEventListener('click', e => {
@@ -1545,7 +1582,6 @@ $('#planList').addEventListener('click', e => {
 });
 $('#weighList').addEventListener('click', e => { const b = e.target.closest('button[data-w]'); if (!b) return; const w = state.weigh[+b.dataset.w]; focusMap(w.lat, w.lng, `<b>${esc(w.name)}</b><br>Weigh station · mile ${esc(miles(w.along))}`); });
 $('#steps').addEventListener('click', e => { const li = e.target.closest('li[data-i]'); if (!li) return; const s = state.route.steps[+li.dataset.i]; if (s.loc) map.setView(s.loc, 16); });
-map.on('dragstart', () => { if (state.drive) state.drive.follow = false; });
 dataStatus();
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
@@ -1585,7 +1621,7 @@ function renderFound(list, label, from, win = null) {
       li.querySelector('.park').addEventListener('click', () => { const r = li.querySelector('.rate'); r.hidden = !r.hidden; });
       li.querySelectorAll('.rate [data-busy]').forEach(b => b.addEventListener('click', () => parkAt(p, +b.dataset.busy, li)));
     }
-    li.querySelector('.show').addEventListener('click', () => { document.body.classList.remove('finding'); map.setView([p.lat, p.lng], 15); mk.openPopup(); });
+    li.querySelector('.show').addEventListener('click', () => { document.body.classList.remove('finding'); if (state.drive) unfollow(); map.setView([p.lat, p.lng], 15); mk.openPopup(); });
     li.querySelector('.add').addEventListener('click', () => addStopAt(p));
     return li;
   }));

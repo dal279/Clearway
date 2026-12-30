@@ -341,3 +341,7 @@ body.saver .rot-attr{display:none}
 .compass .needle{width:30px;height:30px;transition:transform .6s linear;grid-area:1/1}
 .compass[aria-pressed="false"]{box-shadow:var(--pop-shadow),inset 0 0 0 2px var(--muted)}
 body.saver .compass{display:none}
+
+/* freehand on the turned map */
+body.freehand #map{transition:none}
+body.rotated #map{touch-action:none}

@@ -117,7 +117,7 @@ export function analyze(route, elements, extra = []) {
 /** Judge each warning for this truck: 'strike' (can't or mustn't go there), 'tight' (close; check the sign), 'ok'.
  *  stopAlongs: where the trip's stops sit along the route. A "local deliveries only" road is allowed only for
  *  reaching a stop on it, so it's a strike unless a stop is within `localM` of it. */
-export function classify(hazards, spec, { stopAlongs = null, localM = 2000 } = {}) {
+export function classify(hazards, spec, { stopAlongs = null, localM = 2000, nearStopM = 1000 } = {}) {
   for (const h of hazards) {
     if (h.type === 'ban' && h.raw !== 'no') {
       h.margin = null;
@@ -127,7 +127,14 @@ export function classify(hazards, spec, { stopAlongs = null, localM = 2000 } = {
     }
     if (h.type === 'height') { h.margin = h.limit - spec.heightM; h.level = h.margin < 0 ? 'strike' : h.margin < spec.bufferM ? 'tight' : 'ok'; }
     else if (h.type === 'ban') { h.margin = null; h.level = h.raw === 'no' ? 'strike' : 'tight'; }
-    else if (h.type === 'restrict' || h.type === 'closed') { h.margin = null; h.level = 'strike'; }
+    else if (h.type === 'restrict' || h.type === 'closed') {
+      h.margin = null;
+      // a closure (or a road HERE says is blocked) right at one of your stops: there's no way around it, so show the
+      // route with a warning instead of no route at all; you may have to stop short or call ahead
+      const temporary = h.type === 'closed' || /blocked/i.test(h.raw || '');
+      h.nearStop = temporary && !!stopAlongs?.some(a => Math.abs(a - h.along) <= nearStopM);
+      h.level = h.nearStop ? 'tight' : 'strike';
+    }
     else { const mine = h.type === 'weight' ? spec.grossKg : spec.axleKg; h.margin = h.limit - mine; h.level = mine > h.limit ? 'strike' : mine > 0.95 * h.limit ? 'tight' : 'ok'; }
   }
   return hazards;
@@ -139,8 +146,8 @@ export const VERDICT = {
   weight: { strike: 'Over the weight limit', tight: 'Within 5% of the limit', ok: 'Under the limit' },
   axle: { strike: 'Over the axle limit', tight: 'Within 5% of the axle limit', ok: 'Under the axle limit' },
   ban: { strike: 'Trucks not allowed', tight: 'Local deliveries only: OK for your stop here' },
-  restrict: { strike: 'Route breaks a truck restriction', tight: 'Truck restriction', ok: 'Truck restriction' },
-  closed: { strike: 'Road closed' }
+  restrict: { strike: 'Route breaks a truck restriction', tight: 'Blocked near your stop: you may have to stop short', ok: 'Truck restriction' },
+  closed: { strike: 'Road closed', tight: 'Closed near your stop: you may have to stop short' }
 };
 export function hazSign(h) {
   if (h.type === 'height') return { txt: ftIn(h.limit), cls: 's-' + h.level };

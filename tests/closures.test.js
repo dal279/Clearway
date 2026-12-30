@@ -29,6 +29,33 @@ test('only closed incidents on the route, ahead of the truck, count', () => {
   assert.deepEqual(closuresOnRoute(R, [on], { aheadM: 10000 }), []);              // too far ahead to bother yet
 });
 
+test('a closed road that crosses the route, or the other side of a divided highway, does not block the trip', () => {
+  const R = straightRoute([40, -75], [40, -74], 400);             // eastbound along lat 40
+  // a long closed road passing under the route: only its crossing comes near (real case: Raubsville Rd/Canal Rd under I-78)
+  const under = normIncident(incident('under', [[39.99, -74.6005], [39.9997, -74.6001], [40.0, -74.6], [40.0003, -74.5999], [40.01, -74.5995]]));
+  // the westbound side of a divided highway, 30 m north, drawn westward
+  const otherSide = normIncident(incident('west', [[40.00027, -74.497], [40.00027, -74.503]]));
+  // our own side of the divided road, 30 m south, drawn eastward: blocks us
+  const ourSide = normIncident(incident('east', [[39.99973, -74.403], [39.99973, -74.397]]));
+  // an undivided road closed both ways, drawn against our direction right on the line: blocks us
+  const bothWays = normIncident(incident('both', [[40, -74.297], [40, -74.303]]));
+  const short = normIncident(incident('spot', [[40, -74.2]]));      // a one-point incident on the road
+  assert.deepEqual(closuresOnRoute(R, [under, otherSide, ourSide, bothWays, short]).map(c => c.id), ['east', 'both', 'spot']);
+  // a road crossing at a shallow 35° angle (real case near Easton, PA): not on the route
+  const shallow = normIncident(incident('shallow', [[39.9985, -74.7025], [39.99925, -74.70125], [40.0, -74.7], [40.00075, -74.69875], [40.0015, -74.6975]]));
+  assert.deepEqual(closuresOnRoute(R, [shallow]), []);
+});
+
+test('a closure right at a stop is shown as a warning, so you still get a route to it', () => {
+  const hz = classify([closureHazard({ id: '1', text: 'Closed due to parade', lat: 40, lng: -74, along: 49500 }),
+                       closureHazard({ id: '2', text: 'Bridge work', lat: 40, lng: -74.2, along: 20000 }),
+                       { type: 'restrict', raw: 'Violated road that is blocked, due to a traffic incident', along: 49900 },
+                       { type: 'restrict', raw: 'Violated vehicle restriction', along: 49900 }],
+    { heightM: 4, bufferM: 0.1 }, { stopAlongs: [0, 50000] });
+  assert.deepEqual(hz.map(h => h.level), ['tight', 'strike', 'tight', 'strike'], 'only closures and blocked roads near a stop; a truck restriction still blocks');
+  assert.equal(VERDICT.closed[hz[0].level], 'Closed near your stop: you may have to stop short');
+});
+
 test('a closure is a warning the truck cannot pass', () => {
   const [h] = classify([closureHazard({ id: '9', text: 'Closed for crash', lat: 40, lng: -74, along: 5 })], { heightM: 4, bufferM: 0.1 });
   assert.equal(h.level, 'strike');

@@ -140,3 +140,11 @@ test('heading-up map: covers the screen at any angle and turns the short way', a
   assert.equal(nextBearing(90, null), 90);
   assert.equal((nextBearing(0, 180) + 360) % 360, 180, 'a half turn either way');
 });
+
+test('freehand on the turned map: a finger drag moves the map the way the finger goes', async () => {
+  const { screenToMap } = await import('../js/follow.js');
+  const r = v => ({ x: Math.round(v.x * 1000) / 1000 + 0, y: Math.round(v.y * 1000) / 1000 + 0 });
+  assert.deepEqual(r(screenToMap(10, 0, 0)), { x: 10, y: 0 }, 'north up: unchanged');
+  assert.deepEqual(r(screenToMap(0, -1, 90)), { x: 1, y: 0 }, 'heading east, finger up the screen = east on the map');
+  assert.deepEqual(r(screenToMap(1, 0, 180)), { x: -1, y: 0 }, 'heading south, finger right = west');
+});

@@ -4,6 +4,7 @@ __pycache__/
 data/
 native/android/
 native/build.log
+native/build-x26.log
 native/build/
 native/ios/
 native/node_modules/

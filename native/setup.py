@@ -10,7 +10,8 @@ every step checks whether it's already done.
 import argparse, os, plistlib, re, secrets, shutil, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-APP = os.path.dirname(HERE)                                   # the web app (index.html, js/, …)
+APP = os.environ.get("CLEARWAY_APP") or os.path.dirname(HERE)   # the web app (index.html, js/, …)
+SRC = os.environ.get("CLEARWAY_NATIVE") or HERE                # car-ios/, car-ios8/, car-android/
 PKG = "app.clearway.nav"
 WEB = ["index.html", "styles.css", "manifest.webmanifest", "sw.js", "js", "icons", "vendor", "data"]
 
@@ -81,7 +82,7 @@ def setup_android(root):
     java = os.path.join(main, "java", *PKG.split("."))
     if not os.path.isdir(java):
         sys.exit(f"{java} not found. Is appId in capacitor.config.json still {PKG}? Run `npx cap add android` first.")
-    src = os.path.join(HERE, "car-android")
+    src = os.path.join(SRC, "car-android")
     shutil.copytree(os.path.join(src, "java", *PKG.split(".")), java, dirs_exist_ok=True)
     shutil.copytree(os.path.join(src, "res"), os.path.join(main, "res"), dirs_exist_ok=True)
     for path, fn in ((os.path.join(main, "AndroidManifest.xml"), patch_manifest), (os.path.join(root, "app", "build.gradle"), patch_gradle)):
@@ -95,6 +96,27 @@ def setup_android(root):
 # ---------- iOS ----------
 SWIFT_NEW = ["CarNav.swift", "CarPlay.swift"]            # added to the Xcode target
 SWIFT_REPLACE = ["AppDelegate.swift", "CapacitorView.swift"]   # Capacitor's own files, replaced by Clearway's versions
+
+
+def capacitor_major(root):
+    """Major version of the installed @capacitor/ios (9 for the App Store build, 8 for the Xcode 26 test build)."""
+    import json
+    try:
+        with open(os.path.join(os.path.dirname(root), "node_modules", "@capacitor", "ios", "package.json")) as f:
+            return int(json.load(f)["version"].split(".")[0])
+    except (OSError, ValueError, KeyError):
+        return 9
+
+
+def patch_plist_cap8(d):
+    """Capacitor 8's storyboard is replaced by PhoneSceneDelegate (car-ios8/AppDelegate.swift), which makes the web view in code."""
+    d.pop("UIMainStoryboardFile", None)
+    conf = d.setdefault("UIApplicationSceneManifest", {}).setdefault("UISceneConfigurations", {})
+    conf["UIWindowSceneSessionRoleApplication"] = [{
+        "UISceneConfigurationName": "Default Configuration",
+        "UISceneDelegateClassName": "$(PRODUCT_MODULE_NAME).PhoneSceneDelegate",
+    }]
+    return d
 
 
 def patch_plist(d):
@@ -151,14 +173,24 @@ def setup_ios(root):
     proj = os.path.join(root, "App", "App.xcodeproj", "project.pbxproj")
     if not os.path.isfile(proj):
         sys.exit(f"{proj} not found. Run `npx cap add ios` first (on a Mac).")
-    src = os.path.join(HERE, "car-ios")
-    for name in SWIFT_NEW + SWIFT_REPLACE + ["App.entitlements"]:
+    src = os.path.join(SRC, "car-ios")
+    cap8 = capacitor_major(root) < 9
+    for name in SWIFT_NEW + ["App.entitlements"]:
         shutil.copy(os.path.join(src, name), app)
+    if cap8:
+        shutil.copy(os.path.join(SRC, "car-ios8", "AppDelegate.swift"), app)
+        log("iOS: Capacitor 8 (Xcode 26 test build): app shell from car-ios8/")
+    else:
+        for name in SWIFT_REPLACE:
+            shutil.copy(os.path.join(src, name), app)
     plist = os.path.join(app, "Info.plist")
     with open(plist, "rb") as f:
         d = plistlib.load(f)
+    d = patch_plist(d)
+    if cap8:
+        d = patch_plist_cap8(d)
     with open(plist, "wb") as f:
-        plistlib.dump(patch_plist(d), f)
+        plistlib.dump(d, f)
     old = open(proj).read()
     new = patch_pbxproj(old)
     if new != old:

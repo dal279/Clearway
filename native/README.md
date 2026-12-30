@@ -33,6 +33,21 @@ npm run sync               # copies the web app in, adds the car code, patches t
 
 ## Test CarPlay (no car needed)
 
+**Xcode 27 note:** Xcode 27 replaced the Simulator app with Device Hub, which has no CarPlay screen for simulators.
+To test CarPlay without an iPhone, use Xcode 26's Simulator. Download Xcode 26 (`Xcode_26.x_Apple_silicon.xip`) from
+developer.apple.com/download into Downloads, then:
+
+```
+bash ~/Documents/clearway/native/carplay-test-xcode26.sh
+```
+
+It unpacks Xcode 26 next to Xcode 27 as `/Applications/Xcode-26.app` (Xcode 27 stays the default), downloads the
+iOS 26 simulator, and builds the same app with Capacitor 8 in `native/build/x26` (Capacitor 9 needs Xcode 27; the
+phone shell for Capacitor 8 is `car-ios8/AppDelegate.swift`). Build errors go to `native/build-x26.log`. With an
+iPhone and a cable, Apple's way on Xcode 27 is the standalone *CarPlay Simulator* app from "Additional Tools for Xcode".
+
+The script below builds the App Store version (Capacitor 9, Xcode 27) and starts it in Device Hub, without CarPlay.
+
 **One command does all of the setup** (Xcode tools, the iPhone simulator, Node 24, the packages, the iPhone project, a
 build, and starting the app in the simulator). Install Xcode from the App Store and open it once first, then:
 

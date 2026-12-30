@@ -66,13 +66,14 @@ fi
 echo "Build succeeded."
 APP=build/dd/Build/Products/Debug-iphonesimulator/App.app
 xcrun simctl boot "$SIM" 2>/dev/null || true
-open -a Simulator
+open -b com.apple.dt.Devices 2>/dev/null || open -a Simulator   # Xcode 27: Device Hub (no CarPlay screen); older Xcode: Simulator
 xcrun simctl install booted "$APP" || fail "Couldn't install the app on the simulator."
 xcrun simctl launch booted app.clearway.nav >/dev/null || fail "Couldn't start the app on the simulator."
 
 printf '\n\033[1;32mReady.\033[0m Clearway is running on the %s simulator.\n' "$SIM"
 cat <<'EOF'
-Now test CarPlay:
+Xcode 27 has no CarPlay screen for simulators: for CarPlay, run carplay-test-xcode26.sh instead (see native/README.md).
+On older Xcode, test CarPlay:
   1. Click the Simulator window, then in the menu bar: I/O > External Displays > CarPlay.
   2. On the CarPlay window, tap the Clearway icon.
   3. On the iPhone simulator: plan a trip, then tap Simulate drive.

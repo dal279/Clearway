@@ -58,6 +58,34 @@ class NativeSetupTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             s.patch_pbxproj("no app delegate here")
 
+    def test_capacitor8_plist_drops_the_storyboard_for_the_phone_scene(self):
+        d = {"UIMainStoryboardFile": "Main", "UIApplicationSceneManifest": {"UISceneConfigurations": {
+            "UIWindowSceneSessionRoleApplication": [{"UISceneConfigurationName": "Default Configuration",
+                                                     "UISceneDelegateClassName": "$(PRODUCT_MODULE_NAME).SceneDelegate",
+                                                     "UISceneStoryboardFile": "Main"}]}}}
+        d = s.patch_plist_cap8(s.patch_plist(d))
+        self.assertNotIn("UIMainStoryboardFile", d)
+        conf = d["UIApplicationSceneManifest"]["UISceneConfigurations"]
+        self.assertEqual(conf["UIWindowSceneSessionRoleApplication"],
+                         [{"UISceneConfigurationName": "Default Configuration", "UISceneDelegateClassName": "$(PRODUCT_MODULE_NAME).PhoneSceneDelegate"}])
+        self.assertIn("CPTemplateApplicationSceneSessionRoleApplication", conf)   # CarPlay scene kept
+        self.assertEqual(s.patch_plist_cap8(s.patch_plist(dict(d))), d)
+
+    def test_capacitor_version_is_read_from_node_modules(self):
+        import json, tempfile
+        with tempfile.TemporaryDirectory() as t:
+            os.makedirs(os.path.join(t, "ios"))
+            self.assertEqual(s.capacitor_major(os.path.join(t, "ios")), 9)      # not installed: the App Store build
+            os.makedirs(os.path.join(t, "node_modules", "@capacitor", "ios"))
+            with open(os.path.join(t, "node_modules", "@capacitor", "ios", "package.json"), "w") as f:
+                json.dump({"version": "8.7.2"}, f)
+            self.assertEqual(s.capacitor_major(os.path.join(t, "ios")), 8)
+
+    def test_capacitor8_shell_defines_what_the_plist_and_carplay_need(self):
+        shell = open(os.path.join(os.path.dirname(__file__), "..", "native", "car-ios8", "AppDelegate.swift")).read()
+        for needed in ("@main", "class PhoneSceneDelegate", "CarPlaySceneDelegate.self", "registerPluginInstance(CarNavPlugin())"):
+            self.assertIn(needed, shell)
+
 
 if __name__ == "__main__":
     unittest.main()

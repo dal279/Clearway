@@ -11,3 +11,4 @@ native/node_modules/
 node_modules/
 tests/e2e/out/
 tests/e2e/vendor/package/
+native/sim-diagnose.txt

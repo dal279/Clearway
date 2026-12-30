@@ -9,3 +9,7 @@ export const DEFAULT_SERVER = '';
    service URL with {z}/{x}/{y} (for example the Protomaps API, whose key is limited to this site's address).
    Empty = look for data/map/clearway.pmtiles next to the app; if there's none, the picture map is used. */
 export const DEFAULT_MAP_SOURCE = '';
+
+/* DEFAULT_STYLE: the low-data map used when no map source above is set: OpenFreeMap's free vector map (no key, no
+   account, no usage limits, commercial use allowed). Drawn with MapLibre (vendor/maplibre, BSD license). */
+export const DEFAULT_STYLE = 'https://tiles.openfreemap.org/styles/liberty';

@@ -1,4 +1,4 @@
-import { DEFAULT_SERVER, DEFAULT_MAP_SOURCE } from './config.js';
+import { DEFAULT_SERVER, DEFAULT_MAP_SOURCE, DEFAULT_STYLE } from './config.js';
 import { STATES, stateTiles, stateBytes } from './states.js';
 import { lanesForSteps, laneSvg, laneWords } from './lanes.js';
 import { trafficControls, controlAhead, controlLabel, controlIcon } from './controls.js';
@@ -1356,23 +1356,58 @@ function vectorLayer() {
   }
   return vecLayer;
 }
-/** Pick the map: vector when wanted and possible (source reachable online, or tiles saved offline), else pictures */
-async function applyMapLayer() {
+/* OpenFreeMap: a free vector map with no key or account, drawn with MapLibre. Loaded only when used. */
+let glLayer = null, glOk = null, glErrors = [];
+const glSupported = () => { try { const c = document.createElement('canvas'); return !!(c.getContext('webgl2') || c.getContext('webgl')); } catch { return false; } };
+const loadScript = src => new Promise((res, rej) => { const el = document.createElement('script'); el.src = src; el.onload = res; el.onerror = () => rej(new Error('Could not load ' + src)); document.head.append(el); });
+async function glLayerGet() {
+  if (glLayer) return glLayer;
+  if (!window.maplibregl) {
+    window.maplibregl = await import('../vendor/maplibre/maplibre-gl.mjs');
+    if (!L.maplibreGL) await loadScript('vendor/maplibre/leaflet-maplibre-gl.js');
+  }
+  glLayer = L.maplibreGL({ style: DEFAULT_STYLE, padding: 0.05, interactive: false });
+  glLayer.once('add', () => {
+    const gl = glLayer.getMaplibreMap();
+    // the map service down or unreachable: go back to the picture map rather than show a blank map
+    gl.on('error', () => {
+      const now = Date.now(); glErrors = glErrors.filter(t => now - t < 60000).concat(now);
+      if ((!gl.isStyleLoaded() || glErrors.length > 12) && glOk !== false) { glOk = false; console.warn('Low-data map unavailable: using the picture map'); applyMapLayer(); }
+    });
+    gl.once('load', () => { glOk = true; mapNote(); });
+  });
+  return glLayer;
+}
+let mapBusy = Promise.resolve();
+/** Pick the map. Online: your own vector source if one is set up, else OpenFreeMap, else pictures.
+ *  Offline: your saved maps if you have any, else pictures (from what the phone has already seen). */
+function applyMapLayer() { return (mapBusy = mapBusy.then(pickMap, pickMap)); }
+async function pickMap() {
   const pics = $('#mapStyle').value === 'pictures';
-  if (!pics && lib() && navigator.onLine && vecOk === null) vecOk = await sourceAvailable(mapSource());
-  const useVec = !pics && !!lib() && (navigator.onLine ? !!vecOk : packsSaved > 0);
-  if (useVec) { if (map.hasLayer(osmLayer)) map.removeLayer(osmLayer); if (!map.hasLayer(vectorLayer())) vectorLayer().addTo(map); }
-  else { if (vecLayer && map.hasLayer(vecLayer)) map.removeLayer(vecLayer); if (!map.hasLayer(osmLayer)) osmLayer.addTo(map); }
-  state.vectorMap = useVec; state.offlineMap = useVec && !navigator.onLine;
+  let mode = 'pictures';
+  if (!pics && navigator.onLine) {
+    if (lib() && vecOk === null) vecOk = await sourceAvailable(mapSource());
+    if (lib() && vecOk) mode = 'vector';
+    else if (glSupported() && glOk !== false) mode = 'gl';
+  } else if (!pics && lib() && packsSaved > 0) mode = 'vector';
+  let gl = null;
+  if (mode === 'gl') { try { gl = await glLayerGet(); } catch (err) { console.warn(err.message); glOk = false; mode = 'pictures'; } }
+  for (const [m, layer] of [['vector', vecLayer], ['gl', glLayer], ['pictures', osmLayer]]) if (layer && m !== mode && map.hasLayer(layer)) map.removeLayer(layer);
+  const want = mode === 'vector' ? vectorLayer() : mode === 'gl' ? gl : osmLayer;
+  if (!map.hasLayer(want)) want.addTo(map);
+  state.mapMode = mode; state.vectorMap = mode !== 'pictures'; state.offlineMap = mode === 'vector' && !navigator.onLine;
   mapNote();
 }
 const useOfflineMap = () => applyMapLayer();
 function mapNote() {
   const n = $('#mapNote'); if (!n) return;
-  n.textContent = state.vectorMap
+  n.textContent = state.mapMode === 'gl'
+    ? 'Low-data map from OpenFreeMap: about 3–4 MB an hour of driving (measured on a real route), about the same as Google Maps. Nothing to download or set up.'
+    : state.vectorMap
     ? (navigator.onLine ? `Low-data map: roughly 3–6 MB an hour of driving (estimate), from ${sourceKind(mapSource()) === 'zxy' ? 'the map tile service' : 'the map file'}${packsSaved ? ', and your saved maps first' : ''}.` : 'Offline: the map shows your saved maps only.')
     : $('#mapStyle').value === 'pictures' ? 'Picture map: about 10–16 MB an hour of driving.'
-    : 'No low-data map source is set up, so the picture map is used (about 10–16 MB an hour of driving). See README, "Low-data map".';
+    : navigator.onLine ? "The low-data map isn't available on this phone right now, so the picture map is used (about 10–16 MB an hour of driving)."
+    : "Offline: the map shows what this phone has already seen. Save a trip or a state for offline to have the whole map.";
   $('#stateBox').hidden = !vecOk;
 }
 
@@ -1836,7 +1871,7 @@ window.addEventListener('offline', () => {
   if (saved && sameTrip(saved, state.stops)) return setStatus("You're offline. Following your saved trip: directions and warnings keep working, but Clearway can't reroute you or give you alternative routes.", 'warn');
   setStatus(saved ? "You're offline. Directions and warnings keep working for the planned route, but Clearway can't reroute you or offer other routes." : "You're offline. Directions keep working for the planned route, but Clearway can't reroute you.", 'warn');
 });
-window.addEventListener('online', () => { vecOk = null; applyMapLayer(); setStatus('Back online.'); });
+window.addEventListener('online', () => { vecOk = null; if (glOk === false) glOk = null; applyMapLayer(); setStatus('Back online.'); });
 loadTrip().then(s => {
   saved = s || null;
   renderSaved();

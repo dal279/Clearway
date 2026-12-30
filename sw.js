@@ -3,7 +3,7 @@
    - Offline data (data/**): network first, cached copy when offline.
    - Map tiles: cache first, at most MAX_TILES kept (oldest dropped). Only tiles you've viewed are kept.
    - Routing, address search and Overpass: never cached (always live). */
-const VERSION = 'clearway-v25';
+const VERSION = 'clearway-v26';
 const SHELL = ['./', 'index.html', 'styles.css', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png',
   'js/app.js', 'js/units.js', 'js/geo.js', 'js/restrictions.js', 'js/services.js', 'js/federal.js', 'js/osmdata.js', 'js/hos.js', 'js/reroute.js', 'js/closures.js', 'js/offline.js', 'js/choices.js', 'js/guidance.js', 'js/carbridge.js', 'js/along.js', 'js/theme.js', 'js/roadnotes.js', 'js/weather.js', 'js/fuel.js', 'js/places.js', 'js/parking.js', 'js/config.js', 'js/lanes.js', 'js/controls.js', 'js/traffic.js', 'js/follow.js', 'js/states.js', 'vendor/pmtiles.js', 'vendor/protomaps-leaflet.js',
   'vendor/leaflet/leaflet.css', 'vendor/leaflet/leaflet.js', 'vendor/leaflet/images/marker-icon.png', 'vendor/leaflet/images/layers.png'];
@@ -25,7 +25,13 @@ async function trimTiles() {
 self.addEventListener('fetch', e => {
   const req = e.request, url = new URL(req.url);
   if (req.method !== 'GET') return;
-  if (url.hostname === 'tile.openstreetmap.org') {
+  if (url.hostname === 'tiles.openfreemap.org' && (url.pathname.startsWith('/styles/') || !/\.(pbf|png|json)$/.test(url.pathname) && !url.pathname.includes('/fonts/'))) {
+    // the style and the tile set description change when OpenFreeMap publishes new tiles: network first
+    e.respondWith(fetch(req).then(res => { if (res.ok) caches.open(TILES).then(c => c.put(req, res.clone())); return res; })
+      .catch(() => caches.match(req).then(r => r || new Response('', { status: 504 }))));
+    return;
+  }
+  if (url.hostname === 'tile.openstreetmap.org' || url.hostname === 'tiles.openfreemap.org') {   // map tiles, fonts, sprites (versioned): kept for next time
     e.respondWith(caches.open(TILES).then(async c => {
       const hit = await c.match(req);
       if (hit) return hit;

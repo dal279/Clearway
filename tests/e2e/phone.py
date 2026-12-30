@@ -156,8 +156,9 @@ def run(p, name):
 
     # real GPS drive by touch, then off route (free router: it replans from the truck's position)
     page.locator("#gpsBtn").tap()
-    for lng in (-74.99, -74.98, -74.97):
-        ctx.set_geolocation({"latitude": 40.0, "longitude": lng, "accuracy": 10}); page.wait_for_timeout(250)
+    for i in (5, 10, 15):                                                # along the planned route
+        p = page.evaluate(f"clearway.state.route.coords[{i}]")
+        ctx.set_geolocation({"latitude": p[0], "longitude": p[1], "accuracy": 10}); page.wait_for_timeout(250)
     check("Head" in page.inner_text("#banner") or "Arrive" in page.inner_text("#banner") or " in " in page.inner_text("#banner"), "GPS drive shows the next instruction")
     shot("4-gps")
     # while driving: Find opens a sheet over the map; adding a stop replans from where the truck is

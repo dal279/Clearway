@@ -156,28 +156,29 @@ Drivers check in at rest areas, truck parking and truck stops ("I'm parked here"
 
 ## Low-data map (vector tiles)
 
-The standard map is made of pictures from OpenStreetMap's tile server: about **10–16 MB an hour** of driving (measured,
-Dec 2026; Google Maps is about 2–5 MB). Set up a vector map source and Clearway draws the map on the phone from small
-vector tiles instead: an estimated **3–6 MB an hour**, zooming and turning the map cost nothing extra, and whole states
-can be saved on the phone (Settings → Map and data use → Download whole states). It's also how OpenStreetMap's tile
-policy wants busy apps to work. Options for the source, cheapest to run first:
+Drivers download nothing and nobody needs an account: the map streams small vector tiles as you drive and the phone
+draws them, the way Google Maps works.
 
-| Option | Cost | Setup | Notes |
-|---|---|---|---|
-| **Your own map file on Cloudflare R2** | Free up to 10 GB stored and 10 million reads a month, no charge for downloads; then $0.015/GB-month and $0.36 per million reads | Cloudflare account (card on file), build the file once (below), upload, allow CORS | You own it; no limits from anyone else. Recommended before selling the app. |
-| **Protomaps hosted API** | Free for non-commercial use; commercial use = $14/month GitHub sponsorship (up to ~1 million tile requests a month) | Sign up, create a key limited to your site's address, paste the URL | Quickest to try: works with Clearway as is. |
-| OpenFreeMap | Free, no key, no limits, commercial use allowed | — | Different tile format: needs the MapLibre map engine (a bigger change, but it would also make the turning map smoother). |
-| MapTiler / Stadia Maps | Free plans are non-commercial only; paid from about $20–30/month | Account and key | Not needed with the options above. |
-| GitHub Pages | — | — | Not suitable: 100 MB per file and 1 GB per site. |
+| Map | Data per hour of driving | Notes |
+|---|---|---|
+| **OpenFreeMap vector map (the default)** | **about 3–4 MB** (measured on a 114-mile Edison–Atlantic City route: 391 tiles, 17.5 KB each compressed, 3.4 MB/hour at 55 mph) | Free, no key, no account, no usage limits, commercial use allowed. Drawn with MapLibre (BSD license). Zooming and turning the map cost nothing extra. |
+| Picture map (OpenStreetMap tiles) | about 10–16 MB (measured) | Used if the phone can't draw vector maps (no WebGL), if OpenFreeMap is unreachable, or if chosen in Settings. |
+| Google Maps, for comparison | about 2–5 MB (published figures) | |
 
-Put the source in `js/config.js` (`DEFAULT_MAP_SOURCE`) so every copy of the app uses it, or in Settings for one phone:
-a `.pmtiles` URL, or a tile URL with `{z}/{x}/{y}` (Protomaps: `https://api.protomaps.com/tiles/v4/{z}/{x}/{y}.mvt?key=YOUR_KEY`).
-Without a source, the picture map is used and nothing else changes.
+One-time cost: the map engine (about 1.5 MB) and the map's fonts load once and are kept on the phone.
 
-**Building your own map file** (for R2 or any host that serves byte ranges): install the pmtiles tool (`brew install pmtiles`), then
-`pmtiles extract https://build.protomaps.com/<latest>.pmtiles us.pmtiles --bbox=-125,24,-66.5,49.5 --maxzoom=14 --dry-run`
-shows the size first (the whole planet is about 120 GB at zoom 15, and each zoom level roughly doubles it). Drop `--dry-run`
-to build it, upload it to your bucket, and allow GET and HEAD with the Range header from your site's address (CORS).
+OpenFreeMap's public service is run by one developer on donations and comes as-is. If it's ever down, Clearway falls
+back to the picture map by itself. If Clearway grows, consider [sponsoring OpenFreeMap](https://github.com/sponsors/hyperknot)
+or running your own copy of its tiles.
+
+**Your own map source (optional)**, for whole-state downloads and the offline map: a `.pmtiles` file hosted anywhere that
+serves byte ranges (Cloudflare R2: free up to 10 GB stored and 10 million reads a month, no download charges), or a tile
+URL with `{z}/{x}/{y}` (the Protomaps API: free for non-commercial use, $14/month GitHub sponsorship for commercial use).
+Put it in `js/config.js` (`DEFAULT_MAP_SOURCE`) or in Settings. When one is set, it's used instead of OpenFreeMap, and
+Settings → Map and data use offers whole-state downloads. To build the file: install the pmtiles tool (`brew install pmtiles`),
+then `pmtiles extract https://build.protomaps.com/<latest>.pmtiles us.pmtiles --bbox=-125,24,-66.5,49.5 --maxzoom=14 --dry-run`
+shows the size first; drop `--dry-run` to build it, upload it, and allow GET and HEAD with the Range header from your
+site's address (CORS). GitHub Pages can't host it (100 MB per file, 1 GB per site).
 
 ## Offline map pack
 
@@ -233,6 +234,13 @@ Not there yet, roughly in order of value:
    state truck networks (STAA), hazmat tunnel categories, IFTA miles-by-state report.
 
 ## Changelog
+
+### 0.19 — low data like Google Maps, with nothing to download
+- **The map now uses about 3–4 MB an hour of driving instead of 10–16**, close to Google Maps: it streams small vector tiles from OpenFreeMap (free, no key, no account, commercial use allowed) and draws them on the phone with MapLibre. Measured on a real 114-mile route.
+- Drivers don't download anything or set anything up. If a phone can't draw vector maps or OpenFreeMap can't be reached, Clearway goes back to the picture map by itself.
+- Settings → Map and data use says which map is in use; the picture map can still be chosen there.
+- Warning signs on the map and links in map pop-ups have more contrast.
+
 
 ### 0.18 — low-data map, whole-state downloads
 - **Low-data map**: with a vector map source set up (see "Low-data map"), the map is drawn on the phone from small vector tiles online too, not only offline: an estimated 3–6 MB an hour instead of 10–16. Settings → Map and data use shows which map is in use and lets you pick the picture map instead.

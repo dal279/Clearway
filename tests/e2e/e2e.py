@@ -4,7 +4,7 @@ Needs:  pip install playwright && playwright install chromium   and Leaflet 1.9.
         (npm pack leaflet@1.9.4 && tar xzf leaflet-1.9.4.tgz -C tests/e2e/vendor)
 Run:    python3 tests/e2e/e2e.py            (screenshots go to tests/e2e/out/)
 """
-import datetime, functools, http.server, json, math, os, re, shutil, socketserver, sys, tempfile, threading, urllib.parse
+import datetime, functools, gzip, http.server, json, math, os, re, shutil, socketserver, sys, tempfile, threading, urllib.parse
 from playwright.sync_api import sync_playwright
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -151,6 +151,23 @@ class Mock:
             return route.fulfill(status=200, content_type="text/css", body="")
         if host == "tile.openstreetmap.org":
             return route.fulfill(status=200, content_type="image/png", body=PNG)
+        if host == "tiles.openfreemap.org":                                 # the free vector map: a tiny style and the test tiles
+            GL_HITS.append(url)
+            cors = {"Access-Control-Allow-Origin": "*"}
+            path = urllib.parse.urlparse(url).path
+            if path.startswith("/styles/"):
+                return route.fulfill(status=200, content_type="application/json", headers=cors, body=json.dumps({
+                    "version": 8, "sources": {"openmaptiles": {"type": "vector", "url": "https://tiles.openfreemap.org/planet",
+                                                              "attribution": "OpenFreeMap © OpenMapTiles Data from OpenStreetMap"}},
+                    "layers": [{"id": "bg", "type": "background", "paint": {"background-color": "#f2efe9"}},
+                               {"id": "roads", "type": "line", "source": "openmaptiles", "source-layer": "roads", "paint": {"line-color": "#e5a000", "line-width": 4}}]}))
+            if path == "/planet":
+                return route.fulfill(status=200, content_type="application/json", headers=cors,
+                                     body=json.dumps({"tilejson": "3.0.0", "tiles": ["https://tiles.openfreemap.org/planet/test/{z}/{x}/{y}.pbf"], "minzoom": 0, "maxzoom": 14}))
+            m = re.search(r"/(\d+)/(\d+)/(\d+)\.pbf$", path)
+            if m:
+                return route.fulfill(status=200, content_type="application/x-protobuf", headers=cors, body=gzip.decompress(make_pack.tile(*map(int, m.groups()))))
+            return route.fulfill(status=404, headers=cors, body="")
         if host == "photon.komoot.io" and "/reverse" in url:
             return js({"features": [{"geometry": {"coordinates": [-74.38, 40.53]}, "properties": {"name": "Amazon LGA9", "housenumber": "2170", "street": "Lincoln Highway", "city": "Edison", "state": "New Jersey"}}]})
         if host == "photon.komoot.io":
@@ -255,8 +272,11 @@ class Mock:
 
 # ---------- the app, served from a temp copy (with optional offline data) ----------
 sys.path.insert(0, os.path.join(ROOT, "tools"))
+sys.path.insert(0, os.path.dirname(__file__))
+import make_pack  # noqa: E402  (test vector tiles, also served as the fake OpenFreeMap)
 from serve import RangeHandler, parking, here_proxy  # noqa: E402  (the same server users run, parking reports and HERE key server included)
 PACK_HITS = []
+GL_HITS = []
 
 
 SERVER_KEY_CALLS = []
@@ -556,6 +576,12 @@ def run(p, scenario):
         check("Inside your buffer" in haz and "Local deliveries only" in haz, "tight-height and local-deliveries warnings listed")
         check("40 T" not in haz, "a weight limit the truck is under isn't listed")
         check(page.inner_text("#sumRisk") == "2", "summary counts 2 warnings")
+        page.wait_for_function("() => clearway.state.mapMode", timeout=8000)
+        print("  map:", page.evaluate("clearway.state.mapMode"), "· vector tiles fetched:", len([u for u in GL_HITS if u.endswith(".pbf")]))
+        check(page.evaluate("clearway.state.mapMode") == "gl" and not page.evaluate("clearway.map.hasLayer(clearway.osmLayer)"), "the low-data map (OpenFreeMap) is used, with nothing to set up")
+        page.wait_for_function("() => document.querySelector('.leaflet-gl-layer canvas')", timeout=8000)
+        check(any(u.endswith(".pbf") for u in GL_HITS) and "OpenFreeMap" in page.text_content("#mapNote"), "its vector tiles load, and Settings says which map is in use")
+        check(page.locator(".leaflet-tile-pane img[src*='tile.openstreetmap.org']").count() == 0, "no picture tiles are downloaded")
         check(page.locator("#gpsBtn.start").is_visible() and "Start navigation" in page.inner_text("#gpsBtn"), "a big Start navigation button")
         check(page.locator("#startFab").is_visible(), "and a Start button on the map")
         check("Live traffic comes with HERE truck routing" in page.inner_text("#sumTraffic"), "free routing says it has no live traffic")

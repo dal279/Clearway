@@ -15,6 +15,7 @@ try { var t = JSON.parse(localStorage.getItem('cw.theme') || '"auto"'); document
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Condensed:wght@600;700&display=swap">
 <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -249,7 +250,7 @@ try { var t = JSON.parse(localStorage.getItem('cw.theme') || '"auto"'); document
         </div>
         <div class="set-group">
         <p class="set-title">Map and data use</p>
-        <label>Map <select id="mapStyle"><option value="auto">Low-data map when available (recommended)</option><option value="pictures">Picture map (uses more data)</option></select></label>
+        <label>Map <select id="mapStyle"><option value="auto">Low-data map (recommended)</option><option value="pictures">Picture map (uses more data)</option></select></label>
         <p id="mapNote" class="hint" role="status"></p>
         <label class="small" for="mapPack">Low-data map source (a .pmtiles file, or a tile URL with {z}/{x}/{y})</label>
         <input id="mapPack" type="text" placeholder="data/map/clearway.pmtiles" spellcheck="false" autocomplete="off">

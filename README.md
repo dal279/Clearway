@@ -154,6 +154,31 @@ Drivers check in at rest areas, truck parking and truck stops ("I'm parked here"
 - **Drive time without a truck key** is OSRM's car time capped at your top speed. Grades and traffic make real truck times longer.
 - **HERE routing** was built from HERE's documentation and tested against sample responses. It hasn't been run against HERE's live servers yet.
 
+## Low-data map (vector tiles)
+
+The standard map is made of pictures from OpenStreetMap's tile server: about **10–16 MB an hour** of driving (measured,
+Dec 2026; Google Maps is about 2–5 MB). Set up a vector map source and Clearway draws the map on the phone from small
+vector tiles instead: an estimated **3–6 MB an hour**, zooming and turning the map cost nothing extra, and whole states
+can be saved on the phone (Settings → Map and data use → Download whole states). It's also how OpenStreetMap's tile
+policy wants busy apps to work. Options for the source, cheapest to run first:
+
+| Option | Cost | Setup | Notes |
+|---|---|---|---|
+| **Your own map file on Cloudflare R2** | Free up to 10 GB stored and 10 million reads a month, no charge for downloads; then $0.015/GB-month and $0.36 per million reads | Cloudflare account (card on file), build the file once (below), upload, allow CORS | You own it; no limits from anyone else. Recommended before selling the app. |
+| **Protomaps hosted API** | Free for non-commercial use; commercial use = $14/month GitHub sponsorship (up to ~1 million tile requests a month) | Sign up, create a key limited to your site's address, paste the URL | Quickest to try: works with Clearway as is. |
+| OpenFreeMap | Free, no key, no limits, commercial use allowed | — | Different tile format: needs the MapLibre map engine (a bigger change, but it would also make the turning map smoother). |
+| MapTiler / Stadia Maps | Free plans are non-commercial only; paid from about $20–30/month | Account and key | Not needed with the options above. |
+| GitHub Pages | — | — | Not suitable: 100 MB per file and 1 GB per site. |
+
+Put the source in `js/config.js` (`DEFAULT_MAP_SOURCE`) so every copy of the app uses it, or in Settings for one phone:
+a `.pmtiles` URL, or a tile URL with `{z}/{x}/{y}` (Protomaps: `https://api.protomaps.com/tiles/v4/{z}/{x}/{y}.mvt?key=YOUR_KEY`).
+Without a source, the picture map is used and nothing else changes.
+
+**Building your own map file** (for R2 or any host that serves byte ranges): install the pmtiles tool (`brew install pmtiles`), then
+`pmtiles extract https://build.protomaps.com/<latest>.pmtiles us.pmtiles --bbox=-125,24,-66.5,49.5 --maxzoom=14 --dry-run`
+shows the size first (the whole planet is about 120 GB at zoom 15, and each zoom level roughly doubles it). Drop `--dry-run`
+to build it, upload it to your bucket, and allow GET and HEAD with the Range header from your site's address (CORS).
+
 ## Offline map pack
 
 1. Download the `pmtiles` tool (one file) from https://github.com/protomaps/go-pmtiles/releases. On a Mac, pick the
@@ -208,6 +233,12 @@ Not there yet, roughly in order of value:
    state truck networks (STAA), hazmat tunnel categories, IFTA miles-by-state report.
 
 ## Changelog
+
+### 0.18 — low-data map, whole-state downloads
+- **Low-data map**: with a vector map source set up (see "Low-data map"), the map is drawn on the phone from small vector tiles online too, not only offline: an estimated 3–6 MB an hour instead of 10–16. Settings → Map and data use shows which map is in use and lets you pick the picture map instead.
+- **Download whole states** to the phone (Settings → Map and data use), with the size shown first; states too big for a phone (Texas, California…) are refused with a reason. Saved states and the saved trip share tiles, and the map uses saved tiles first, online or off.
+- **Steadier zoom while driving**: three zoom levels instead of four, and the zoom only changes once the new level has been wanted for 4 seconds (except zooming in right before a turn). On the picture map every zoom change reloads the whole view, so this cuts data use too.
+
 
 ### 0.17 — freehand map, closure fixes
 - **Freehand map while driving**: drag and pinch the map without it snapping back, and it stays turned the way you're driving while you look around. Tap ◎ Recenter to go back to following the truck.

@@ -248,9 +248,21 @@ try { var t = JSON.parse(localStorage.getItem('cw.theme') || '"auto"'); document
         <ul id="savedPlaces" class="places"></ul>
         </div>
         <div class="set-group">
-        <p class="set-title">Offline</p>
-        <label class="small" for="mapPack">Offline map pack (.pmtiles you host next to the app)</label>
-        <input id="mapPack" type="text" placeholder="data/map/clearway.pmtiles" spellcheck="false">
+        <p class="set-title">Map and data use</p>
+        <label>Map <select id="mapStyle"><option value="auto">Low-data map when available (recommended)</option><option value="pictures">Picture map (uses more data)</option></select></label>
+        <p id="mapNote" class="hint" role="status"></p>
+        <label class="small" for="mapPack">Low-data map source (a .pmtiles file, or a tile URL with {z}/{x}/{y})</label>
+        <input id="mapPack" type="text" placeholder="data/map/clearway.pmtiles" spellcheck="false" autocomplete="off">
+        <div id="stateBox" hidden>
+          <p class="set-title">Download whole states</p>
+          <p class="hint">The map for a whole state, saved on this phone: no data used for the map there, and it works without service.</p>
+          <label>State <select id="stateSel"></select></label>
+          <p id="stateEst" class="hint" role="status"></p>
+          <progress id="stateProg" hidden></progress>
+          <div class="row-actions"><button id="stateGo" class="primary small" type="button">Download</button><button id="stateCancel" class="ghost small" type="button" hidden>Stop</button></div>
+          <p id="stateListNote" class="hint" hidden>Saved on this phone:</p>
+          <ul id="stateList" class="state-list"></ul>
+        </div>
         <p id="dataStatus" class="hint"></p>
         </div>
       </details>

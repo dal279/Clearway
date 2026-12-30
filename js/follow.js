@@ -13,13 +13,21 @@ export function routeHeading(R, along) {
   return a[0] === b[0] && a[1] === b[1] ? null : bearing(a, b);
 }
 
-/** Zoom for driving: closer on city streets and near a turn, farther out on the highway */
+/** Zoom for driving: street level in town, farther out on the highway, closer just before a turn on slow roads.
+ *  Each zoom change reloads the whole map view (on the picture map), so there are only three levels. */
 export function followZoom(speedMps, toTurnM = Infinity) {
   const v = speedMps ?? 0;
-  if (toTurnM < 250) return 17;
-  if (v < 11) return 17;                                            // under 25 mph
-  if (toTurnM < 800 || v < 20) return 16;                           // under 45 mph, or a turn coming up
-  return 15;
+  if (v < 20) return toTurnM < 250 && v < 11 ? 17 : 16;            // under 45 mph; right at a turn in town, closer
+  return toTurnM < 800 ? 16 : 15;                                   // highway; an exit coming up
+}
+
+/** Keep the zoom steady: change only when the new zoom has been wanted for `holdMs`, except zooming in right
+ *  before a turn, which happens at once. g is a small state object kept between calls. */
+export function steadyZoom(g, target, t = Date.now(), { holdMs = 4000, now = false } = {}) {
+  if (g.z == null) { Object.assign(g, { z: target, want: target, since: t }); return target; }
+  if (target !== g.want) { g.want = target; g.since = t; }
+  if (target !== g.z && (now && target > g.z || t - g.since >= holdMs)) g.z = target;
+  return g.z;
 }
 
 /** Map center (in screen pixels) that puts the truck behind the middle of the screen, opposite the way it's heading:

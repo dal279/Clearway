@@ -1,8 +1,9 @@
-import { DEFAULT_SERVER } from './config.js';
+import { DEFAULT_SERVER, DEFAULT_MAP_SOURCE } from './config.js';
+import { STATES, stateTiles, stateBytes } from './states.js';
 import { lanesForSteps, laneSvg, laneWords } from './lanes.js';
 import { trafficControls, controlAhead, controlLabel, controlIcon } from './controls.js';
 import { slowSections, delayText, slowAhead } from './traffic.js';
-import { routeHeading, followZoom, aheadCenter, headingAway, bearing, coverSize, nextBearing, screenToMap } from './follow.js';
+import { routeHeading, followZoom, steadyZoom, aheadCenter, headingAway, bearing, coverSize, nextBearing, screenToMap } from './follow.js';
 import { BUSY, NEAR_M, parkable, apiBase, deviceId, statusText, busyLevel, parkingStatus, myCheckin, checkIn, checkOut } from './parking.js';
 import { samePlace, withPlace, updatePlace } from './places.js';
 import { fuelPlan, fuelWindow, FUEL_DEFAULTS } from './fuel.js';
@@ -24,7 +25,7 @@ import { arrowSvg, speedAt, mphSign, speedMonitor , turnStage, spokenText } from
 import { isNative, carPayload, sendToCar, carAlert, carEnd, onCarStop, watchPosition } from './carbridge.js';
 import { closuresOnRoute, closureHazard, stillClosed, worthOffering } from './closures.js';
 import { resolveTheme, nextChange, THEME_COLOR } from './theme.js';
-import { OFFLINE_MAX_ZOOM, corridorTiles, estimateBytes, mb, downloadMap, packAvailable, SavedRangeSource, keepStorage, tripSnapshot, saveTrip, loadTrip, deleteTrip, tripName, sameTrip } from './offline.js';
+import { OFFLINE_MAX_ZOOM, corridorTiles, estimateBytes, mb, downloadMap, packAvailable, keepStorage, tripSnapshot, saveTrip, loadTrip, deleteTrip, tripName, sameTrip, VectorSource, sourceAvailable, sourceKind, downloadTiles, deletePack, listPacks } from './offline.js';
 
 const $ = s => document.querySelector(s);
 const ALERT_AT = [[MI, 'one mile'], [0.25 * MI, 'a quarter mile']];
@@ -922,7 +923,7 @@ function showMe(p) {
   // follow: zoom by speed and how close the next turn is; keep the truck low on screen with the road ahead in view
   const up = headingUp() && hdg != null;
   if (up) rotateTo(hdg); else unrotate();
-  const z = D.manualZoom ?? followZoom(D.speed, D.toTurn);
+  const z = D.manualZoom ?? steadyZoom(D.zoomGate ??= {}, followZoom(D.speed, D.toTurn), Date.now(), { now: D.toTurn < 250 });
   const vis = { x: $('#mapwrap').clientWidth, y: $('#mapwrap').clientHeight };
   let c;
   if (up) {                                                           // truck low in the open space between the turn card and the bottom bar
@@ -1339,25 +1340,40 @@ async function acceptOffer() {
 
 /* ---------- save for offline ---------- */
 let saved = null;                                                    // the trip saved on this device, if any
-let packLayer = null;
-const packUrl = () => $('#mapPack').value.trim() || 'data/map/clearway.pmtiles';
+/* ---------- the map: the low-data vector map when a source is set up, the picture map otherwise ----------
+   Vector tiles are small and drawn on the phone; past street level (zoom 14) the same tiles are enlarged, so
+   zooming in, zooming out and turning the map cost no extra data. Saved tiles (a trip or whole states) are used
+   first, online or not. */
+let vecLayer = null, vecSrc = null, vecOk = null, packsSaved = 0;     // vecOk: is the source reachable (null = not checked)
+const mapSource = () => $('#mapPack').value.trim() || DEFAULT_MAP_SOURCE || 'data/map/clearway.pmtiles';
+const packUrl = mapSource;
 const lib = () => window.pmtiles && window.protomapsL ? window.pmtiles : null;
-
-/** Without service, draw the map from the saved map pack instead of OpenStreetMap's tile server */
-function useOfflineMap(on) {
-  if (on && !lib()) return;
-  if (on && !packLayer) {
-    const src = new SavedRangeSource(packUrl(), pmtiles.FetchSource);
-    src.offlineOnly = true;
-    const pm = new pmtiles.PMTiles(src);
-    // outside the saved strip there are no tiles: leave that part of the map blank instead of erroring
-    const quiet = { getZxy: (z, x, y, signal) => pm.getZxy(z, x, y, signal).catch(() => undefined) };
-    packLayer = protomapsL.leafletLayer({
-    url: quiet, flavor: 'light', lang: 'en', maxDataZoom: OFFLINE_MAX_ZOOM,
-    attribution: '&copy; <a href="https://openstreetmap.org/copyright">OpenStreetMap</a> contributors · <a href="https://protomaps.com">Protomaps</a>' });
+function vectorLayer() {
+  if (!vecLayer) {
+    vecSrc = new VectorSource(mapSource(), lib());
+    vecLayer = protomapsL.leafletLayer({ url: vecSrc, flavor: 'light', lang: 'en', maxDataZoom: OFFLINE_MAX_ZOOM,
+      attribution: '&copy; <a href="https://openstreetmap.org/copyright">OpenStreetMap</a> contributors · <a href="https://protomaps.com">Protomaps</a>' });
   }
-  if (on) { map.removeLayer(osmLayer); packLayer.addTo(map); } else { if (packLayer) map.removeLayer(packLayer); osmLayer.addTo(map); }
-  state.offlineMap = on;
+  return vecLayer;
+}
+/** Pick the map: vector when wanted and possible (source reachable online, or tiles saved offline), else pictures */
+async function applyMapLayer() {
+  const pics = $('#mapStyle').value === 'pictures';
+  if (!pics && lib() && navigator.onLine && vecOk === null) vecOk = await sourceAvailable(mapSource());
+  const useVec = !pics && !!lib() && (navigator.onLine ? !!vecOk : packsSaved > 0);
+  if (useVec) { if (map.hasLayer(osmLayer)) map.removeLayer(osmLayer); if (!map.hasLayer(vectorLayer())) vectorLayer().addTo(map); }
+  else { if (vecLayer && map.hasLayer(vecLayer)) map.removeLayer(vecLayer); if (!map.hasLayer(osmLayer)) osmLayer.addTo(map); }
+  state.vectorMap = useVec; state.offlineMap = useVec && !navigator.onLine;
+  mapNote();
+}
+const useOfflineMap = () => applyMapLayer();
+function mapNote() {
+  const n = $('#mapNote'); if (!n) return;
+  n.textContent = state.vectorMap
+    ? (navigator.onLine ? `Low-data map: roughly 3–6 MB an hour of driving (estimate), from ${sourceKind(mapSource()) === 'zxy' ? 'the map tile service' : 'the map file'}${packsSaved ? ', and your saved maps first' : ''}.` : 'Offline: the map shows your saved maps only.')
+    : $('#mapStyle').value === 'pictures' ? 'Picture map: about 10–16 MB an hour of driving.'
+    : 'No low-data map source is set up, so the picture map is used (about 10–16 MB an hour of driving). See README, "Low-data map".';
+  $('#stateBox').hidden = !vecOk;
 }
 
 function renderSaved() {
@@ -1400,6 +1416,7 @@ async function saveForOffline() {
     }
     saved = tripSnapshot(state, { map, packUrl: map ? packUrl() : null });
     await saveTrip(saved);
+    await renderPacks(); applyMapLayer();
     $('#offlineDone').textContent = map
       ? `Saved: the trip and ${map.tiles.toLocaleString()} map tiles (${mb(map.bytes)} MB) are on this device.${map.missing ? ` ${map.missing} tiles at the edges weren't in your map pack.` : ''}`
       : 'Saved: the trip is on this device (no map).';
@@ -1424,7 +1441,7 @@ function openSaved() {
   relabel(); updateStars();
   planTrip();
   state.hosStops = saved.hosStops?.length === state.hos.stops.length ? saved.hosStops : state.hos.stops.map(() => null);
-  if (!navigator.onLine && saved.map) useOfflineMap(true);
+  if (!navigator.onLine && saved.map) useOfflineMap();
   drawRoute();
   render();
   renderPlan();
@@ -1436,9 +1453,55 @@ function openSaved() {
 async function removeSaved() {
   await deleteTrip();
   saved = null;
-  if (state.offlineMap) useOfflineMap(false);
+  await renderPacks();
   renderSaved();
 }
+
+/* ---------- whole-state map downloads ---------- */
+let stateCtl = null;
+function stateEstimate() {
+  const code = $('#stateSel').value, b = stateBytes(code), big = b > 2e9;
+  $('#stateEst').textContent = big ? `About ${(b / 1e9).toFixed(1)} GB: too big to download on a phone. Use "Save for offline" along your trip instead.`
+    : `About ${mb(b)} MB. Download on Wi-Fi.`;
+  $('#stateGo').disabled = big || !!stateCtl;
+}
+async function renderPacks() {
+  const packs = await listPacks().catch(() => []);
+  packsSaved = packs.length;
+  const states = packs.filter(p => STATES[p.pack]);
+  $('#stateList').replaceChildren(...states.map(p => {
+    const li = document.createElement('li');
+    li.innerHTML = `<span><b>${esc(STATES[p.pack][0])}</b> · ${mb(p.bytes)} MB${p.missing ? '' : ''}</span><button type="button" class="ghost small">Delete</button>`;
+    li.querySelector('button').addEventListener('click', async () => { await deletePack(p.pack); await renderPacks(); applyMapLayer(); });
+    return li;
+  }));
+  $('#stateListNote').hidden = !states.length;
+}
+async function downloadState() {
+  const code = $('#stateSel').value, bar = $('#stateProg'), name = STATES[code][0];
+  stateCtl = new AbortController();
+  $('#stateGo').disabled = true; $('#stateCancel').hidden = false; bar.hidden = false;
+  await keepStorage();
+  try {
+    const src = new VectorSource(mapSource(), lib()), h = await src.header();
+    const tiles = stateTiles(code, { minZoom: Math.max(5, h.minZoom ?? 0), maxZoom: Math.min(OFFLINE_MAX_ZOOM, h.maxZoom ?? 14) });
+    const info = await downloadTiles(src, tiles, code, { signal: stateCtl.signal,
+      onProgress: (n, total, bytes) => { bar.max = total; bar.value = n; $('#stateEst').textContent = `Downloading ${name}… ${Math.round(100 * n / total)}% (${mb(bytes)} MB)`; } });
+    $('#stateEst').textContent = `${name} is saved on this device (${mb(info.bytes)} MB). The map works there without service.`;
+  } catch (err) {
+    $('#stateEst').textContent = err.name === 'AbortError' ? 'Download stopped. Tiles already saved are kept; start again to finish.'
+      : `Couldn't finish: ${err.message}. ${/quota/i.test(err.name + err.message) ? 'This device is out of storage space for this site.' : 'Check your connection and try again; tiles already saved are kept.'}`;
+  } finally {
+    stateCtl = null; bar.hidden = true; $('#stateCancel').hidden = true; $('#stateGo').disabled = false;
+    await renderPacks(); applyMapLayer();
+  }
+}
+$('#stateSel').replaceChildren(...Object.entries(STATES).sort((a, b) => a[1][0].localeCompare(b[1][0])).map(([k, v]) => new Option(v[0], k)));
+$('#stateSel').value = 'NJ';
+$('#stateSel').addEventListener('change', stateEstimate);
+$('#stateGo').addEventListener('click', downloadState);
+$('#stateCancel').addEventListener('click', () => stateCtl?.abort());
+stateEstimate();
 
 function stopDrive() {
   const D = state.drive; if (!D) return;
@@ -1748,7 +1811,7 @@ if (Speech) {
 }
 renderSavedPlaces();
 
-window.clearway = { state, profile, tripSummary, map, checkClosuresNow: checkClosures, onFix };
+window.clearway = { state, profile, tripSummary, map, osmLayer, checkClosuresNow: checkClosures, onFix };
 onCarStop(() => { stopDrive(); setStatus('Navigation stopped from the car screen.'); });
 $('#offerYes').addEventListener('click', acceptOffer);
 $('#offlineBtn').addEventListener('click', openSaveDialog);
@@ -1760,13 +1823,20 @@ $('#savedDelete').addEventListener('click', removeSaved);
 $('#mapPack').value = store.get('cw.mapPack', '');
 $('#tollPref').value = store.get('cw.tollPref', 'allow');
 $('#tollPref').addEventListener('change', e => store.set('cw.tollPref', e.target.value));
-$('#mapPack').addEventListener('change', e => { store.set('cw.mapPack', e.target.value.trim()); packLayer = null; });
+$('#mapPack').addEventListener('change', e => {
+  store.set('cw.mapPack', e.target.value.trim());
+  if (vecLayer && map.hasLayer(vecLayer)) map.removeLayer(vecLayer);
+  vecLayer = null; vecOk = null; renderPacks().then(applyMapLayer);
+});
+$('#mapStyle').value = store.get('cw.mapStyle', 'auto');
+$('#mapStyle').addEventListener('change', e => { store.set('cw.mapStyle', e.target.value); applyMapLayer(); });
+renderPacks().then(applyMapLayer);
 window.addEventListener('offline', () => {
-  if (saved?.map) useOfflineMap(true);
+  applyMapLayer();
   if (saved && sameTrip(saved, state.stops)) return setStatus("You're offline. Following your saved trip: directions and warnings keep working, but Clearway can't reroute you or give you alternative routes.", 'warn');
   setStatus(saved ? "You're offline. Directions and warnings keep working for the planned route, but Clearway can't reroute you or offer other routes." : "You're offline. Directions keep working for the planned route, but Clearway can't reroute you.", 'warn');
 });
-window.addEventListener('online', () => { if (state.offlineMap) useOfflineMap(false); setStatus('Back online.'); });
+window.addEventListener('online', () => { vecOk = null; applyMapLayer(); setStatus('Back online.'); });
 loadTrip().then(s => {
   saved = s || null;
   renderSaved();

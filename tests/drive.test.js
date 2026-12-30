@@ -105,9 +105,10 @@ test('traffic: slow and jammed stretches, merged, and how much traffic adds', ()
 test('map follow: zoom by speed and turns, road ahead kept on screen', () => {
   assert.equal(followZoom(29), 15, 'highway');
   assert.equal(followZoom(15), 16);
-  assert.equal(followZoom(8), 17, 'city street');
+  assert.equal(followZoom(8), 16, 'city street');
+  assert.equal(followZoom(8, 200), 17, 'right at a turn in town');
   assert.equal(followZoom(29, 600), 16, 'exit coming up');
-  assert.equal(followZoom(29, 200), 17);
+  assert.equal(followZoom(29, 200), 16, 'never street-level zoom at highway speed');
   const size = { x: 400, y: 1000 }, north = aheadCenter({ x: 100, y: 500 }, 0, size), east_ = aheadCenter({ x: 100, y: 500 }, 90, size);
   assert.deepEqual([Math.round(north.x), Math.round(north.y)], [100, 280], 'heading north: center above the truck');
   assert.deepEqual([Math.round(east_.x), Math.round(east_.y)], [188, 500], 'heading east on a narrow phone: a smaller shift sideways');
@@ -147,4 +148,32 @@ test('freehand on the turned map: a finger drag moves the map the way the finger
   assert.deepEqual(r(screenToMap(10, 0, 0)), { x: 10, y: 0 }, 'north up: unchanged');
   assert.deepEqual(r(screenToMap(0, -1, 90)), { x: 1, y: 0 }, 'heading east, finger up the screen = east on the map');
   assert.deepEqual(r(screenToMap(1, 0, 180)), { x: -1, y: 0 }, 'heading south, finger right = west');
+});
+
+test('steady zoom: no flipping back and forth, but zooms in at once for a turn', async () => {
+  const { steadyZoom } = await import('../js/follow.js');
+  const g = {};
+  assert.equal(steadyZoom(g, 15, 0), 15);
+  assert.equal(steadyZoom(g, 16, 1000), 15, 'a brief slowdown does not zoom');
+  assert.equal(steadyZoom(g, 15, 2000), 15);
+  assert.equal(steadyZoom(g, 16, 3000), 15);
+  assert.equal(steadyZoom(g, 16, 7500), 16, 'after 4 s of wanting it, it changes');
+  assert.equal(steadyZoom(g, 17, 8000, { now: true }), 17, 'a turn right ahead zooms in at once');
+  assert.equal(steadyZoom(g, 16, 9000, { now: true }), 17, 'zooming back out still waits');
+});
+
+test('low-data map: source kinds and whole-state downloads', async () => {
+  const { sourceKind, zxyUrl } = await import('../js/offline.js');
+  const { STATES, stateTiles, stateTileCount, stateBytes } = await import('../js/states.js');
+  assert.equal(sourceKind('data/map/clearway.pmtiles'), 'pmtiles');
+  assert.equal(sourceKind('https://x.r2.dev/us.pmtiles?v=2'), 'pmtiles');
+  assert.equal(sourceKind('https://api.protomaps.com/tiles/v4/{z}/{x}/{y}.mvt?key=k'), 'zxy');
+  assert.equal(sourceKind('https://example.com/map'), '');
+  assert.equal(zxyUrl('https://t/{z}/{x}/{y}.mvt', 14, 4779, 6202), 'https://t/14/4779/6202.mvt');
+  assert.equal(Object.keys(STATES).length, 51, '50 states and DC');
+  const nj = stateTiles('NJ');
+  assert.equal(nj.length, stateTileCount('NJ'));
+  assert.deepEqual(nj[0].slice(0, 1), [5], 'overview tiles first');
+  assert.ok(nj.length > 10000 && nj.length < 20000, `${nj.length} tiles for New Jersey`);
+  assert.ok(stateBytes('NJ') < 200e6 && stateBytes('TX') > 2e9, 'New Jersey fits on a phone, Texas does not');
 });

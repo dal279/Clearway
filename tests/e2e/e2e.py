@@ -810,6 +810,25 @@ def run(p, scenario):
     elif scenario == "offline":
         failed = []
         page.on("requestfailed", lambda r: failed.append(r.url))
+        # 0. with a vector map source next to the app, the low-data map is used online too
+        page.wait_for_function("() => clearway.state.vectorMap === true", timeout=8000)
+        check(not page.evaluate("clearway.map.hasLayer(clearway.osmLayer)") and "Low-data map" in page.text_content("#mapNote"), "online, the low-data vector map is used instead of the picture map")
+        check(len(PACK_HITS) > 0, "and its tiles come from the map file in pieces")
+        page.locator("details:has(#mapNote) > summary").click()
+        check(page.is_visible("#stateBox") and page.inner_text("#stateSel option:checked") == "New Jersey" and "MB" in page.inner_text("#stateEst"), "whole-state downloads are offered, with the size")
+        check("too big" in page.evaluate("document.querySelector('#stateSel').value = 'TX'; document.querySelector('#stateSel').dispatchEvent(new Event('change')); document.querySelector('#stateEst').textContent")
+              and page.is_disabled("#stateGo"), "a huge state (Texas) is refused with a reason")
+        page.select_option("#stateSel", "NJ")
+        # a whole-state download is the same code with a longer tile list: run it on a small list here
+        page.evaluate("""async () => { const O = await import('./js/offline.js');
+            const src = new O.VectorSource('data/map/clearway.pmtiles', window.pmtiles);
+            const tiles = []; for (let x = 4779; x <= 4784; x++) for (let y = 6199; y <= 6202; y++) tiles.push([14, x, y]);
+            await O.downloadTiles(src, tiles, 'NJ'); }""")
+        page.select_option("#stateSel", "DE"); page.select_option("#stateSel", "NJ")
+        page.evaluate("document.querySelector('#mapPack').dispatchEvent(new Event('change'))")   # re-reads the saved packs
+        page.wait_for_function("() => document.querySelector('#stateList').textContent.includes('New Jersey')", timeout=5000)
+        check(True, "a downloaded state is listed under Saved on this phone")
+        page.locator("details:has(#mapNote) > summary").click()
         # 1. the save dialog warns before anything is downloaded
         page.click("#offlineBtn")
         page.wait_for_function("() => document.querySelector('#offlineMap').textContent.includes('MB')", timeout=10000)

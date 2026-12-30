@@ -40,10 +40,14 @@ xcodebuild -checkFirstLaunchStatus >/dev/null 2>&1 || sudo env DEVELOPER_DIR="$D
 xcodebuild -version | head -1
 
 step "2/7 iOS 26 simulator"
-if ! xcodebuild -showsdks 2>/dev/null | grep -q "iphonesimulator"; then
+# Xcode comes with the iOS SDK but not the simulator itself (the "runtime"), which is a separate download
+has26() { xcrun simctl list runtimes available 2>/dev/null | grep -q '^iOS 26'; }
+if ! has26; then
   echo "Downloading the iOS 26 simulator for Xcode 26 (several GB, one time only)…"
   xcodebuild -downloadPlatform iOS || fail "The iOS 26 simulator download didn't finish. Run this again to retry."
+  has26 || { xcrun simctl list runtimes; fail "The iOS 26 simulator still isn't listed (runtimes above). Send Claude this output."; }
 fi
+xcrun simctl list runtimes available | grep '^iOS 26' | tail -1
 # an iPhone running iOS 26 (Xcode 26's simulator can't show newer iOS versions)
 UDID=$(xcrun simctl list devices available | awk '/^-- iOS 26/{g=1; next} /^--/{g=0} g && /iPhone/ {match($0, /\([0-9A-F-]{36}\)/); print substr($0, RSTART+1, 36); exit}')
 if [ -z "$UDID" ]; then

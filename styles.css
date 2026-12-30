@@ -326,3 +326,18 @@ body.saver #banner .lane{width:40px;height:40px}
 .ctl{display:block;width:18px;height:18px;font-size:13px;line-height:18px;text-align:center;border-radius:50%;background:#fff;box-shadow:0 0 0 1px #0004}
 .traffic{margin:4px 0 0;font-size:14px;font-weight:600}
 .traffic.light{color:var(--green)} .traffic.heavy{color:#c46a00} .traffic.none{color:var(--muted);font-weight:500}
+
+/* heading-up map */
+#mapwrap{overflow:hidden}
+body.rotated #map{transition:transform .6s linear;will-change:transform}
+body.rotated .leaflet-marker-icon.clr > :not(.me){rotate:var(--bearing,0deg)}   /* labels and signs stay upright */
+body.rotated .leaflet-control-container{display:none}
+.rot-attr{display:none}
+body.rotated .rot-attr{display:block;position:absolute;right:0;bottom:calc(76px + env(safe-area-inset-bottom));z-index:640;padding:0 5px;font-size:11px;background:#fffc;color:#333}
+body.rotated .rot-attr a{color:#0645ad}
+body.saver .rot-attr{display:none}
+.compass{position:absolute;right:12px;bottom:calc(156px + env(safe-area-inset-bottom));z-index:650;width:48px;height:48px;padding:0;border:0;border-radius:50%;
+  background:var(--surface);color:var(--ink);box-shadow:var(--pop-shadow);cursor:pointer;display:grid;place-items:center}
+.compass .needle{width:30px;height:30px;transition:transform .6s linear;grid-area:1/1}
+.compass[aria-pressed="false"]{box-shadow:var(--pop-shadow),inset 0 0 0 2px var(--muted)}
+body.saver .compass{display:none}

@@ -207,6 +207,7 @@ try { var t = JSON.parse(localStorage.getItem('cw.theme') || '"auto"'); document
           <p class="set-title">Voice and alerts</p>
           <label class="check small"><input id="speakTurns" type="checkbox" checked> Speak turn directions (2 miles, ½ mile and at the turn on highways)</label>
           <label class="check small"><input id="roadNotes" type="checkbox" checked> Warn about steep grades, sharp curves, railroad crossings and stop signs</label>
+          <label>Map while driving <select id="mapTurn"><option value="heading">Turns with you (heading up)</option><option value="north">North up</option></select></label>
           <label class="check small"><input id="showControls" type="checkbox" checked> Show traffic lights and stop signs on the map and the turn card</label>
           <label class="check small"><input id="wxCheck" type="checkbox" checked> Check the weather along the route (wind, snow, ice, fog)</label>
         </div>
@@ -272,6 +273,8 @@ try { var t = JSON.parse(localStorage.getItem('cw.theme') || '"auto"'); document
     <button id="areaBtn" class="floating" type="button">Show limits in view</button>
     <button id="startFab" class="start-fab" type="button" hidden>▶ Start</button>
     <button id="recenterBtn" class="recenter" type="button" hidden>◎ Recenter</button>
+    <button id="compassBtn" class="compass" type="button" hidden aria-pressed="true"><svg class="needle" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l4 10h-8z" fill="#d63a3f"/><path d="M12 22l-4-10h8z" fill="currentColor"/></svg></button>
+    <div id="rotAttr" class="rot-attr" aria-hidden="true"></div>
     <div id="driveBar" hidden>
       <div class="eta"><b id="dbEta">–</b><span id="dbLeft">–</span></div>
       <div class="db-actions"><button id="dbSaver" type="button" aria-pressed="false" aria-label="Battery saver" title="Battery saver">🔋</button><button id="dbFind" type="button" aria-expanded="false">Find</button><button id="dbStop" type="button" aria-label="Stop navigation">■ Stop</button></div>

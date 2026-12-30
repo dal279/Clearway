@@ -130,3 +130,13 @@ test('a wrong turn (heading away from the route) is caught in 2 fixes instead of
   for (let i = 1; i <= 3; i++) n.update({ offBy: 90, t: 1e6 + 2000 + i * 1000 });
   assert.equal(n.update({ offBy: 90, t: 1e6 + 12500 }), 'off', 'tries again after 10 s, not 30');
 });
+
+test('heading-up map: covers the screen at any angle and turns the short way', async () => {
+  const { coverSize, nextBearing } = await import('../js/follow.js');
+  assert.equal(coverSize(412, 915), 1006);
+  assert.equal(nextBearing(350, 10), 370, '350° to 10° turns 20° right, not 340° left');
+  assert.equal(nextBearing(370, 345), 345);
+  assert.equal(nextBearing(90, 91), 90, 'a 1° wobble is ignored');
+  assert.equal(nextBearing(90, null), 90);
+  assert.equal((nextBearing(0, 180) + 360) % 360, 180, 'a half turn either way');
+});

@@ -33,3 +33,15 @@ export function aheadCenter(truckPx, headingDeg, size, frac = 0.22) {
 /** Is the truck driving away from the route? (heading more than 100° off the route's direction) */
 export const headingAway = (gpsHeading, routeHdg) =>
   gpsHeading != null && routeHdg != null && Math.abs(((gpsHeading - routeHdg + 540) % 360) - 180) > 100;
+
+/* ---------- heading-up map: the map turns so the road ahead points up ---------- */
+/** Side of the square map that still covers a w×h screen at any angle (the screen's diagonal) */
+export const coverSize = (w, h) => Math.ceil(Math.hypot(w, h)) + 2;
+
+/** Next map bearing, kept continuous (359° → 361°, not back to 1°) so the turn animation takes the short way.
+ *  Changes under minStep degrees are ignored so GPS wobble doesn't keep the map twitching. */
+export function nextBearing(prev, heading, minStep = 3) {
+  if (heading == null || !isFinite(heading)) return prev;
+  const d = ((heading - prev) % 360 + 540) % 360 - 180;
+  return Math.abs(d) < minStep ? prev : prev + d;
+}

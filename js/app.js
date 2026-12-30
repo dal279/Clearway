@@ -2,7 +2,7 @@ import { DEFAULT_SERVER } from './config.js';
 import { lanesForSteps, laneSvg, laneWords } from './lanes.js';
 import { trafficControls, controlAhead, controlLabel, controlIcon } from './controls.js';
 import { slowSections, delayText, slowAhead } from './traffic.js';
-import { routeHeading, followZoom, aheadCenter, headingAway, bearing } from './follow.js';
+import { routeHeading, followZoom, aheadCenter, headingAway, bearing, coverSize, nextBearing } from './follow.js';
 import { BUSY, NEAR_M, parkable, apiBase, deviceId, statusText, busyLevel, parkingStatus, myCheckin, checkIn, checkOut } from './parking.js';
 import { samePlace, withPlace, updatePlace } from './places.js';
 import { fuelPlan, fuelWindow, FUEL_DEFAULTS } from './fuel.js';
@@ -918,10 +918,19 @@ function showMe(p) {
   else { layers.me.clearLayers(); state.me = L.marker(p, { icon: L.divIcon({ className: 'clr', html: '<span class="me"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l8 19-8-5-8 5z"/></svg></span>', iconAnchor: [17, 17] }), interactive: false, zIndexOffset: 1000 }).addTo(layers.me); }
   const hdg = D?.hdg ?? null, el = state.me.getElement()?.firstChild;
   if (el) { el.style.transform = hdg == null ? '' : `rotate(${Math.round(hdg)}deg)`; el.classList.toggle('dir', hdg != null); }
-  if (!D?.follow) return;
+  if (!D?.follow) { unrotate(); return; }
   // follow: zoom by speed and how close the next turn is; keep the truck low on screen with the road ahead in view
+  const up = headingUp() && hdg != null;
+  if (up) rotateTo(hdg); else unrotate();
   const z = D.manualZoom ?? followZoom(D.speed, D.toTurn);
-  const px = map.project(p, z), c = aheadCenter(px, hdg, map.getSize());
+  const vis = { x: $('#mapwrap').clientWidth, y: $('#mapwrap').clientHeight };
+  let c;
+  if (up) {                                                           // truck low in the open space between the turn card and the bottom bar
+    const wrap = $('#mapwrap').getBoundingClientRect(), bn = $('#banner'), bar = $('#driveBar');
+    const top = bn.hidden ? 0 : bn.getBoundingClientRect().bottom - wrap.top, bottom = bar.hidden ? vis.y : bar.getBoundingClientRect().top - wrap.top;
+    const truckY = top + 0.78 * Math.max(0, bottom - top), shift = Math.max(0, truckY - vis.y / 2);
+    c = aheadCenter(map.project(p, z), hdg, { x: 1, y: 1 }, shift);
+  } else c = aheadCenter(map.project(p, z), hdg, vis, 0.22);
   const center = map.unproject(L.point(c.x, c.y), z);
   if (z === map.getZoom()) {                                          // skip the repaint when the view moved less than 3 pixels
     const a = map.latLngToContainerPoint(center), m = map.getSize().divideBy(2);
@@ -931,11 +940,57 @@ function showMe(p) {
   map.setView(center, z, { animate: false });
   D.autoMove = false;
 }
-/** The driver moved the map: stop following until they tap Recenter */
+/** The driver moved the map: stop following until they tap Recenter (the map turns back to north up) */
 function unfollow() {
   const D = state.drive; if (!D || D.autoMove || !D.follow) return;
   D.follow = false; $('#recenterBtn').hidden = false;
+  unrotate();
 }
+
+/* ---------- heading-up: the map turns so the road ahead points up ----------
+   The map element is made a square as big as the screen's diagonal, centered behind the screen, and turned with CSS.
+   Overlays (turn card, speed, buttons) sit outside it and stay put; markers are turned back so their labels stay
+   upright; the truck arrow turns with the map, so it always points up. Leaflet itself keeps working north up. */
+const rot = { on: false, b: 0 };
+const headingUp = () => $('#mapTurn').value === 'heading';
+function sizeRotated() {
+  const w = $('#mapwrap').clientWidth, h = $('#mapwrap').clientHeight, d = coverSize(w, h), el = $('#map');
+  Object.assign(el.style, { inset: 'auto', width: d + 'px', height: d + 'px', left: Math.round((w - d) / 2) + 'px', top: Math.round((h - d) / 2) + 'px' });
+  map.invalidateSize({ animate: false, pan: false });
+}
+function rotateTo(hdg) {
+  if (!rot.on) {
+    rot.on = true; rot.b = hdg;
+    document.body.classList.add('rotated');
+    $('#rotAttr').innerHTML = map.attributionControl.getContainer().innerHTML;   // the map's credits, kept on screen
+    sizeRotated();
+  } else rot.b = nextBearing(rot.b, hdg);
+  $('#map').style.transform = `rotate(${-rot.b}deg)`;
+  document.documentElement.style.setProperty('--bearing', `${rot.b}deg`);
+  $('#compassBtn .needle').style.transform = `rotate(${-rot.b}deg)`;
+}
+function unrotate() {
+  if (!rot.on) return;
+  rot.on = false; rot.b = 0;
+  document.body.classList.remove('rotated');
+  const el = $('#map');
+  for (const k of ['inset', 'width', 'height', 'left', 'top', 'transform']) el.style[k] = '';
+  document.documentElement.style.removeProperty('--bearing');
+  $('#compassBtn .needle').style.transform = '';
+  map.invalidateSize({ animate: false, pan: false });
+}
+window.addEventListener('resize', () => { if (rot.on) sizeRotated(); });
+// any touch or click on the turned map means "I want to look around": go north up first, so dragging works normally
+$('#map').addEventListener('pointerdown', () => { if (rot.on) unfollow(); }, true);
+$('#mapTurn').value = store.get('cw.mapTurn', 'heading');
+$('#mapTurn').addEventListener('change', e => { store.set('cw.mapTurn', e.target.value); syncCompass(); const D = state.drive; if (D?.lastP) showMe(D.lastP); });
+const syncCompass = () => { const b = $('#compassBtn'); b.setAttribute('aria-pressed', String(headingUp())); b.title = b.ariaLabel = headingUp() ? 'Map turns with you. Tap for north up' : 'North up. Tap to turn the map with you'; };
+$('#compassBtn').addEventListener('click', () => {
+  $('#mapTurn').value = headingUp() ? 'north' : 'heading';
+  $('#mapTurn').dispatchEvent(new Event('change'));
+  const D = state.drive; if (D && !D.follow) $('#recenterBtn').click();
+});
+syncCompass();
 map.on('dragstart', unfollow);
 $('#map').addEventListener('touchstart', e => { if (e.touches.length > 1) unfollow(); }, { passive: true });
 $('#map').addEventListener('wheel', unfollow, { passive: true });
@@ -1356,6 +1411,7 @@ function stopDrive() {
   hideOffer();
   D.unwatch?.();
   state.drive = null; layers.me.clearLayers(); state.me = null; banner('');
+  unrotate();
   setSaver(false);
   $('#speedBox').hidden = true;
   keepAwake(false);
@@ -1364,7 +1420,7 @@ function stopDrive() {
 }
 function toggleDriveButtons(on) {
   $('#stopBtn').hidden = !on; $('#simBtn').hidden = on; $('#gpsBtn').hidden = on;
-  $('#startFab').hidden = on || !state.route; $('#recenterBtn').hidden = true;
+  $('#startFab').hidden = on || !state.route; $('#recenterBtn').hidden = true; $('#compassBtn').hidden = !on;
   $('#driveBar').hidden = !on;
   document.body.classList.toggle('driving', on);                      // phones: full-screen map while driving
   if (!on) { document.body.classList.remove('finding'); $('#dbFind').setAttribute('aria-expanded', 'false'); }

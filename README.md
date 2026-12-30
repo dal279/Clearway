@@ -209,6 +209,14 @@ Not there yet, roughly in order of value:
 
 ## Changelog
 
+### 0.16 — the map turns with you
+- **Heading up** while driving: the map turns so the road ahead always points up, like the big navigation apps. Labels and warning signs stay upright; the turn card, speed and buttons don't move.
+- **Compass button** while driving: tap it to switch between heading up and north up (remembered). Settings → "Map while driving" has the same choice.
+- Touching or dragging the map turns it back to north up so you can look around normally; ◎ Recenter goes back to following and turning.
+- Built into Clearway itself (no outside rotation library), so it adds no new license terms. It works the same with the offline map pack.
+- The turned map loads a few more map tiles (it covers the screen's diagonal), so it uses a little more data than north up.
+
+
 ### 0.15 — better driving: follow mode, lanes, lights, traffic, smarter reroutes
 - **Big Start button**: "▶ Start navigation" under the trip summary, and a ▶ Start button on the map as soon as a route is planned.
 - **Map follows the truck**: the truck is an arrow pointing the way you're going, placed so more of the road ahead is on screen. The map zooms in on city streets and before turns and zooms out on the highway. Move the map yourself and it stops following; tap ◎ Recenter to go back.

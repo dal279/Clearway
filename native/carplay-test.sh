@@ -57,8 +57,12 @@ rm -f build.log
 xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug \
   -destination "platform=iOS Simulator,name=$SIM" -derivedDataPath build/dd build > build.log 2>&1
 grep -E "error:" build.log | head -20
-grep -q "Supported platforms for the buildables in the current scheme is empty" build.log && fail "Xcode is missing its iPhone platform. In Xcode: Settings > Components > iOS > Get (or run: xcodebuild -downloadPlatform iOS), then run this again."
-grep -q "BUILD SUCCEEDED" build.log || fail "The build failed. The full log is in native/build.log: send the error lines above to Claude."
+if ! grep -q "BUILD SUCCEEDED" build.log; then
+  # Xcode prints the "platforms … empty" note on good builds too, so it only means something when the build failed
+  grep -q "error:" build.log || ! grep -q "Supported platforms for the buildables in the current scheme is empty" build.log \
+    || fail "Xcode is missing its iPhone platform. In Xcode: Settings > Components > iOS > Get (or run: xcodebuild -downloadPlatform iOS), then run this again."
+  fail "The build failed. The full log is in native/build.log: send the error lines above to Claude."
+fi
 echo "Build succeeded."
 APP=build/dd/Build/Products/Debug-iphonesimulator/App.app
 xcrun simctl boot "$SIM" 2>/dev/null || true

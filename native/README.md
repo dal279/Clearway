@@ -33,6 +33,19 @@ npm run sync               # copies the web app in, adds the car code, patches t
 
 ## Test CarPlay (no car needed)
 
+**One command does all of the setup** (Xcode tools, the iPhone simulator, Node 24, the packages, the iPhone project, a
+build, and starting the app in the simulator). Install Xcode from the App Store and open it once first, then:
+
+```
+bash ~/Documents/clearway/native/carplay-test.sh
+```
+
+It's safe to run again; each step is skipped when it's already done. If the build fails, the errors are in
+`native/build.log`. When it says Ready, open the CarPlay screen (Simulator: I/O → External Displays → CarPlay).
+
+By hand, the same steps:
+
+
 1. `npm run ios` opens Xcode. Pick your team under *Signing & Capabilities* (your Apple ID works).
 2. Run on an iPhone simulator.
 3. In the Simulator menu: **I/O → External Displays → CarPlay**. Clearway's icon appears on the CarPlay screen.

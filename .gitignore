@@ -1,7 +1,12 @@
-node_modules/
-__pycache__/
 *.pyc
 .DS_Store
+__pycache__/
+data/
+native/android/
+native/build.log
+native/build/
+native/ios/
+native/node_modules/
+node_modules/
 tests/e2e/out/
 tests/e2e/vendor/package/
-data/
